@@ -86,7 +86,30 @@ function openDb(file) {
       note TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_closing_date ON closings(local_date);
+
+    CREATE TABLE IF NOT EXISTS expenses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      local_date TEXT NOT NULL,
+      local_time TEXT NOT NULL,
+      category TEXT NOT NULL,
+      description TEXT,
+      amount INTEGER NOT NULL CHECK (amount > 0),
+      source TEXT NOT NULL CHECK (source IN ('laci','pemilik')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','deleted')),
+      deleted_by INTEGER REFERENCES users(id),
+      deleted_at TEXT,
+      closing_id INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_exp_date ON expenses(local_date);
   `);
+
+  // Migrasi untuk database yang dibuat sebelum fitur pengeluaran
+  const closingCols = db.prepare('PRAGMA table_info(closings)').all().map((c) => c.name);
+  if (!closingCols.includes('cash_sales')) db.exec('ALTER TABLE closings ADD COLUMN cash_sales INTEGER');
+  if (!closingCols.includes('expense_cash')) db.exec('ALTER TABLE closings ADD COLUMN expense_cash INTEGER NOT NULL DEFAULT 0');
+  if (!closingCols.includes('expense_count')) db.exec('ALTER TABLE closings ADD COLUMN expense_count INTEGER NOT NULL DEFAULT 0');
   return db;
 }
 

@@ -101,12 +101,16 @@ const state = {
   cartOpen: false,
 };
 
+// [rute, ikon, label, opsi] — opsi.mobile: false = tidak tampil di navigasi bawah HP (dibuka lewat "Lainnya")
 const OWNER_NAV = [
   ['dashboard', '📊', 'Dashboard'], ['kasir', '🧾', 'Kasir'], ['laporan', '📈', 'Laporan'],
-  ['transaksi', '📋', 'Transaksi'], ['menu', '🥤', 'Menu'], ['karyawan', '👥', 'Karyawan'], ['akun', '⚙️', 'Akun'],
+  ['transaksi', '📋', 'Transaksi'], ['pengeluaran', '💸', 'Pengeluaran', { mobileLabel: 'Biaya' }],
+  ['menu', '🥤', 'Menu', { mobile: false }], ['karyawan', '👥', 'Karyawan', { mobile: false }],
+  ['akun', '⚙️', 'Akun', { mobileLabel: 'Lainnya', mobileActive: ['menu', 'karyawan'] }],
 ];
 const KASIR_NAV = [
-  ['kasir', '🧾', 'Kasir'], ['riwayat', '🕘', 'Riwayat'], ['tutup', '💰', 'Tutup Kasir'], ['akun', '⚙️', 'Akun'],
+  ['kasir', '🧾', 'Kasir'], ['riwayat', '🕘', 'Riwayat'], ['pengeluaran', '💸', 'Pengeluaran'],
+  ['tutup', '💰', 'Tutup Kasir'], ['akun', '⚙️', 'Akun'],
 ];
 const route = () => (location.hash.replace(/^#\/?/, '').split('?')[0] || '');
 const go = (r) => { if (route() === r) render(); else location.hash = '#/' + r; };
@@ -139,6 +143,10 @@ function render() {
   let r = route();
   if (!nav.some(([k]) => k === r)) { r = nav[0][0]; history.replaceState(null, '', '#/' + r); }
   const links = nav.map(([k, ico, label]) => `<a href="#/${k}" class="${k === r ? 'active' : ''}"><span class="ico">${ico}</span><span>${label}</span></a>`).join('');
+  const mobileLinks = nav.filter(([, , , o]) => !o || o.mobile !== false).map(([k, ico, label, o = {}]) => {
+    const active = k === r || (o.mobileActive || []).includes(r);
+    return `<a href="#/${k}" class="${active ? 'active' : ''}"><span class="ico">${ico}</span><span>${o.mobileLabel || label}</span></a>`;
+  }).join('');
   $root.innerHTML = `
     <div class="app">
       <aside class="sidebar">
@@ -153,10 +161,10 @@ function render() {
         </header>
         <main class="main" id="view"></main>
       </div>
-      <nav class="bottomnav">${links}</nav>
+      <nav class="bottomnav">${mobileLinks}</nav>
     </div>`;
   const view = document.getElementById('view');
-  const pages = { dashboard: pageDashboard, kasir: pageKasir, riwayat: pageRiwayat, tutup: pageTutup, laporan: pageLaporan, transaksi: pageTransaksi, menu: pageMenu, karyawan: pageKaryawan, akun: pageAkun };
+  const pages = { dashboard: pageDashboard, kasir: pageKasir, riwayat: pageRiwayat, tutup: pageTutup, laporan: pageLaporan, transaksi: pageTransaksi, pengeluaran: pagePengeluaran, menu: pageMenu, karyawan: pageKaryawan, akun: pageAkun };
   // perbarui tanggal "hari ini" dari server (aplikasi bisa terbuka berhari-hari)
   api('/me').then((me) => { state.today = me.today; return pages[r](view); }).catch(fail);
 }
@@ -448,15 +456,22 @@ async function pageTutup(view) {
       <div class="grid grid-2">
         <div class="card stack">
           <h2>Belum disetor</h2>
-          ${o.trx_count ? `
+          ${o.trx_count || o.expense_count ? `
             <table><tbody>
               <tr><td>Jumlah transaksi</td><td class="r">${o.trx_count}</td></tr>
               <tr><td>Item terjual</td><td class="r">${o.cups}</td></tr>
-              <tr><td>Tunai</td><td class="r">${rp(o.cash)}</td></tr>
               <tr><td>QRIS</td><td class="r">${rp(o.qris)}</td></tr>
               <tr><td>Transfer</td><td class="r">${rp(o.transfer)}</td></tr>
               <tr><td><strong>Total penjualan</strong></td><td class="r"><strong>${rp(o.total_sales)}</strong></td></tr>
             </tbody></table>
+            <div>
+              <h3 style="margin-bottom:4px">Uang tunai di laci</h3>
+              <table><tbody>
+                <tr><td>Penjualan tunai</td><td class="r">${rp(o.cash_sales)}</td></tr>
+                <tr><td>Dikurangi pengeluaran dari laci <span class="muted small">(${o.expense_count}×, <a href="#/pengeluaran">lihat</a>)</span></td><td class="r">−${rp(o.expense_cash)}</td></tr>
+                <tr><td><strong>Seharusnya ada di laci</strong></td><td class="r"><strong>${rp(o.cash)}</strong></td></tr>
+              </tbody></table>
+            </div>
             <form class="stack" id="f">
               <label class="field">Hitung uang tunai penjualan di laci (tanpa modal awal)
                 <input type="tel" inputmode="numeric" name="actual" required placeholder="${esc(rp(o.cash))}"></label>
@@ -469,7 +484,7 @@ async function pageTutup(view) {
           <h2>Laporan tutup kasir hari ini</h2>
           ${s.closings.length ? s.closings.map((c) => `<div class="trx">
             <div class="trx-head"><strong>${esc(c.local_time.slice(0, 5))}</strong><strong>${rp(c.total_sales)}</strong></div>
-            <div class="small">${c.trx_count} transaksi · tunai seharusnya ${rp(c.expected_cash)}, dihitung ${rp(c.actual_cash)}</div>
+            <div class="small">${c.trx_count} transaksi${c.expense_cash ? ` · pengeluaran laci ${rp(c.expense_cash)}` : ''} · tunai seharusnya ${rp(c.expected_cash)}, dihitung ${rp(c.actual_cash)}</div>
             <div>${diffPill(c.difference)}</div></div>`).join('') : '<div class="empty">Belum ada.</div>'}
         </div>
       </div>`;
@@ -500,35 +515,45 @@ async function pageTutup(view) {
 const diffPill = (d) => d === 0 ? '<span class="pill ok">Uang pas</span>' : d < 0 ? `<span class="pill bad">Kurang ${rp(-d)}</span>` : `<span class="pill warn">Lebih ${rp(d)}</span>`;
 
 // ---------- charts ----------
-function barChart(container, series, { labelOf, tipOf, height = 220 }) {
-  const W = Math.max(320, container.clientWidth || 600);
+// keys: [{ key: 'total', name: 'Pemasukan', cls: 's1' }, ...] — beberapa batang berdampingan per periode
+const CHART_KEYS = [{ key: 'total', name: 'Pemasukan', cls: 's1' }, { key: 'expense', name: 'Pengeluaran', cls: 's2' }];
+function barChart(container, series, { labelOf, tipOf, height = 220, keys = CHART_KEYS }) {
+  const W = Math.max(280, container.clientWidth || 600);
   const H = height;
   const pad = { l: 46, r: 8, t: 12, b: 26 };
   const n = series.length;
-  const max = Math.max(1, ...series.map((s) => s.total));
+  const max = Math.max(1, ...series.flatMap((s) => keys.map((k) => s[k.key] || 0)));
   // 4 garis bantu dengan angka bulat (mis. 0, 10rb, 20rb, 30rb, 40rb)
   const step = (() => { const raw = max / 4; const p = 10 ** Math.floor(Math.log10(raw)); const m = raw / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p; })();
   const niceMax = step * 4;
   const iw = W - pad.l - pad.r; const ih = H - pad.t - pad.b;
-  const slot = iw / n; const bw = Math.max(2, Math.min(36, slot - 2));
+  const slot = iw / n;
+  const gap = 2; // celah 2px antar batang dalam satu kelompok
+  const groupW = Math.max(2 * keys.length, Math.min(28 * keys.length, slot * 0.8));
+  const bw = Math.max(1.5, (groupW - gap * (keys.length - 1)) / keys.length);
   const y = (v) => pad.t + ih - (v / niceMax) * ih;
   const ticks = [0, .25, .5, .75, 1].map((f) => f * niceMax);
   const labelEvery = Math.ceil(n / Math.floor(iw / 44));
-  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik penjualan">`;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik ${keys.map((k) => k.name).join(' dan ')}">`;
   for (const t of ticks) svg += `<line class="gridline" x1="${pad.l}" x2="${W - pad.r}" y1="${y(t)}" y2="${y(t)}"/><text class="axis" x="${pad.l - 6}" y="${y(t) + 4}" text-anchor="end">${rpShort(t)}</text>`;
   series.forEach((s, i) => {
-    const x = pad.l + i * slot + (slot - bw) / 2;
-    const h = Math.max(0, pad.t + ih - y(s.total));
-    if (h > 0) {
+    const x0 = pad.l + i * slot + (slot - groupW) / 2;
+    keys.forEach((k, j) => {
+      const x = x0 + j * (bw + gap);
+      const h = Math.max(0, pad.t + ih - y(s[k.key] || 0));
+      if (h <= 0) return;
       const r = Math.min(4, bw / 2, h);
-      svg += `<path class="bar" data-i="${i}" d="M${x},${pad.t + ih} V${pad.t + ih - h + r} Q${x},${pad.t + ih - h} ${x + r},${pad.t + ih - h} H${x + bw - r} Q${x + bw},${pad.t + ih - h} ${x + bw},${pad.t + ih - h + r} V${pad.t + ih} Z"/>`;
-    }
+      svg += `<path class="bar ${k.cls}" data-i="${i}" d="M${x},${pad.t + ih} V${pad.t + ih - h + r} Q${x},${pad.t + ih - h} ${x + r},${pad.t + ih - h} H${x + bw - r} Q${x + bw},${pad.t + ih - h} ${x + bw},${pad.t + ih - h + r} V${pad.t + ih} Z"/>`;
+    });
     if (i % labelEvery === 0) svg += `<text class="axis" x="${pad.l + i * slot + slot / 2}" y="${H - 8}" text-anchor="middle">${esc(labelOf(s))}</text>`;
     svg += `<rect class="hit" data-i="${i}" x="${pad.l + i * slot}" y="${pad.t}" width="${slot}" height="${ih}"/>`;
   });
   svg += '</svg>';
+  const legend = keys.length > 1
+    ? `<div class="legend">${keys.map((k) => `<span><i class="swatch ${k.cls}"></i>${esc(k.name)}</span>`).join('')}</div>` : '';
   container.classList.add('chart');
-  container.innerHTML = svg + '<div class="tooltip hidden"></div>';
+  container.innerHTML = legend + '<div class="plot">' + svg + '<div class="tooltip hidden"></div></div>';
+  container = container.querySelector('.plot');
   const tip = container.querySelector('.tooltip');
   const bars = container.querySelectorAll('.bar');
   container.querySelectorAll('.hit').forEach((h) => {
@@ -536,8 +561,14 @@ function barChart(container, series, { labelOf, tipOf, height = 220 }) {
       const i = Number(h.dataset.i); const s = series[i];
       const rect = container.getBoundingClientRect(); const scale = rect.width / W;
       tip.innerHTML = tipOf(s);
-      tip.style.left = `${(pad.l + i * slot + slot / 2) * scale}px`;
-      tip.style.top = `${y(s.total) * scale}px`;
+      tip.classList.remove('hidden'); // harus terlihat dulu agar lebarnya bisa diukur
+      const cx = (pad.l + i * slot + slot / 2) * scale;
+      tip.style.left = `${cx}px`;
+      // jaga tooltip tetap di dalam kartu saat di dekat tepi kiri/kanan
+      const half = tip.offsetWidth / 2;
+      const shift = cx + half > rect.width ? '-100%' : cx - half < 0 ? '0%' : '-50%';
+      tip.style.transform = `translate(${shift}, -110%)`;
+      tip.style.top = `${y(Math.max(...keys.map((k) => s[k.key] || 0))) * scale}px`;
       tip.classList.remove('hidden');
       bars.forEach((b) => b.classList.toggle('dim', Number(b.dataset.i) !== i));
     };
@@ -547,11 +578,11 @@ function barChart(container, series, { labelOf, tipOf, height = 220 }) {
   container.addEventListener('mouseleave', () => { tip.classList.add('hidden'); bars.forEach((b) => b.classList.remove('dim')); });
 }
 
-function hbars(rows, { val = (r) => r.total, fmt = rp, sub = () => '' } = {}) {
+function hbars(rows, { val = (r) => r.total, fmt = rp, sub = () => '', cls = '' } = {}) {
   if (!rows.length) return '<div class="empty">Belum ada data.</div>';
   const max = Math.max(...rows.map(val), 1);
   return `<div class="hbars">${rows.map((r) => `<div class="hbar"><div class="top"><span>${esc(r.name)} <span class="muted small">${sub(r)}</span></span><strong class="num">${fmt(val(r))}</strong></div>
-    <div class="track"><div class="fill" style="width:${(val(r) / max) * 100}%"></div></div></div>`).join('')}</div>`;
+    <div class="track"><div class="fill ${cls}" style="width:${(val(r) / max) * 100}%"></div></div></div>`).join('')}</div>`;
 }
 
 // ---------- OWNER: dashboard ----------
@@ -563,15 +594,15 @@ async function pageDashboard(view) {
       <a class="btn" href="#/laporan">Lihat laporan lengkap →</a></div>
     <div class="grid grid-3">
       <div class="card stat"><div class="label">Pemasukan hari ini</div><div class="value">${rp(s.today.total)}</div>
-        <div class="sub">${s.today.trx_count} transaksi · ${s.today.cups} item</div><div class="sub">${pctDelta(s.today.total, s.yesterday.total)} vs kemarin (${rp(s.yesterday.total)})</div></div>
+        <div class="sub">${s.today.trx_count} transaksi · ${s.today.cups} item</div><div class="sub">${pctDelta(s.today.total, s.yesterday.total)} vs kemarin (${rp(s.yesterday.total)})</div>${profitSplit(s.today)}</div>
       <div class="card stat"><div class="label">Pemasukan ${BULAN_PANJANG[m - 1]}</div><div class="value">${rp(s.month.total)}</div>
-        <div class="sub">${s.month.trx_count} transaksi · ${s.month.cups} item</div><div class="sub">${pctDelta(s.month.total, s.lastMonth.total)} vs bulan lalu (${rp(s.lastMonth.total)})</div></div>
+        <div class="sub">${s.month.trx_count} transaksi · ${s.month.cups} item</div><div class="sub">${pctDelta(s.month.total, s.lastMonth.total)} vs bulan lalu (${rp(s.lastMonth.total)})</div>${profitSplit(s.month)}</div>
       <div class="card stat"><div class="label">Pemasukan tahun ${y}</div><div class="value">${rp(s.year.total)}</div>
-        <div class="sub">${s.year.trx_count} transaksi · ${s.year.cups} item</div><div class="sub">Tahun lalu: ${rp(s.lastYear.total)}</div></div>
+        <div class="sub">${s.year.trx_count} transaksi · ${s.year.cups} item</div><div class="sub">Tahun lalu: ${rp(s.lastYear.total)}</div>${profitSplit(s.year)}</div>
     </div>
     ${s.voidToday.c ? `<div class="alert" style="margin-top:12px">⚠ Ada ${s.voidToday.c} transaksi dibatalkan hari ini (${rp(s.voidToday.total)}). <a href="#/transaksi">Periksa alasannya</a>.</div>` : ''}
     <div class="grid grid-2" style="margin-top:12px">
-      <div class="card"><h2>Pemasukan 7 hari terakhir</h2><div id="c7"></div></div>
+      <div class="card"><h2>7 hari terakhir</h2><div id="c7"></div>${seriesTable(s.last7, fmtDateDay, 'Tanggal')}</div>
       <div class="card"><h2>Kasir hari ini</h2>
         ${s.kasirToday.length ? `<div class="table-wrap"><table><thead><tr><th>Kasir</th><th class="r">Trx</th><th class="r">Total</th><th class="r">Jam</th></tr></thead><tbody>
           ${s.kasirToday.map((k) => `<tr><td>${esc(k.name)}</td><td class="r">${k.trx_count}</td><td class="r">${rp(k.total)}</td><td class="r">${esc(k.last_time.slice(0, 5))}</td></tr>`).join('')}</tbody></table></div>`
@@ -580,8 +611,26 @@ async function pageDashboard(view) {
     </div>`;
   barChart(view.querySelector('#c7'), s.last7, {
     labelOf: (d) => HARI[new Date(d.key + 'T00:00:00Z').getUTCDay()],
-    tipOf: (d) => `${fmtDateDay(d.key)}<br><strong>${rp(d.total)}</strong> · ${d.trx_count} trx`,
+    tipOf: (d) => tipHtml(fmtDateDay(d.key), d),
   });
+}
+
+const signedRp = (n) => (n < 0 ? '−' : '') + rp(Math.abs(n));
+function profitSplit(x) {
+  return `<div class="stat-split"><span class="k">Pengeluaran</span><span class="v">${rp(x.expense)}</span>
+    <span class="k">Laba</span><span class="v ${x.profit < 0 ? 'delta-down' : 'delta-up'}">${signedRp(x.profit)}</span></div>`;
+}
+function tipHtml(title, x) {
+  return `${esc(title)}<div class="tip-row"><span><i class="swatch"></i> Pemasukan</span><strong>${rp(x.total)}</strong></div>
+    <div class="tip-row"><span><i class="swatch s2"></i> Pengeluaran</span><strong>${rp(x.expense)}</strong></div>
+    <div class="tip-row"><span>Laba</span><strong>${signedRp(x.profit)}</strong></div>`;
+}
+function seriesTable(rows, label, keyName, totals) {
+  return `<details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Tampilkan tabel</summary>
+    <div class="table-wrap"><table><thead><tr><th>${keyName}</th><th class="r">Trx</th><th class="r">Pemasukan</th><th class="r">Pengeluaran</th><th class="r">Laba</th></tr></thead><tbody>
+    ${rows.map((x) => `<tr><td>${label(x.key)}</td><td class="r">${x.trx_count}</td><td class="r">${rp(x.total)}</td><td class="r">${rp(x.expense)}</td><td class="r">${signedRp(x.profit)}</td></tr>`).join('')}
+    ${totals ? `<tr><td><strong>Total</strong></td><td class="r"><strong>${totals.trx_count}</strong></td><td class="r"><strong>${rp(totals.total)}</strong></td><td class="r"><strong>${rp(totals.expense)}</strong></td><td class="r"><strong>${signedRp(totals.profit)}</strong></td></tr>` : ''}
+    </tbody></table></div></details>`;
 }
 
 // ---------- OWNER: laporan ----------
@@ -613,8 +662,9 @@ async function pageLaporan(view) {
   const best = r.series.reduce((a, b) => (b.total > (a?.total || 0) ? b : a), null);
   const label = group === 'month' ? fmtMonth : fmtDateDay;
   view.innerHTML = `
-    <div class="page-head"><h1>Laporan Penjualan</h1>
-      <a class="btn" href="/api/reports/export.csv?from=${from}&to=${to}">⬇ Unduh Excel (CSV)</a></div>
+    <div class="page-head"><h1>Laporan Keuangan</h1>
+      <div class="row"><a class="btn" href="/api/reports/export.csv?from=${from}&to=${to}">⬇ Penjualan (CSV)</a>
+      <a class="btn" href="/api/expenses/export.csv?from=${from}&to=${to}">⬇ Pengeluaran (CSV)</a></div></div>
     <div class="card stack" style="margin-bottom:12px">
       <div class="chips">${PRESETS.map(([k, v]) => `<button class="chip ${reportRange.preset === k ? 'active' : ''}" data-p="${k}">${v}</button>`).join('')}</div>
       <form class="row" id="custom">
@@ -625,19 +675,21 @@ async function pageLaporan(view) {
     </div>
     <div class="grid grid-3">
       <div class="card stat"><div class="label">Total pemasukan</div><div class="value">${rp(r.summary.total)}</div><div class="sub">${fmtDate(from)}${from !== to ? ' – ' + fmtDate(to) : ''}</div></div>
+      <div class="card stat"><div class="label">Total pengeluaran</div><div class="value">${rp(r.summary.expense)}</div><div class="sub">${r.summary.expense_count} catatan · <a href="#/pengeluaran">lihat rincian</a></div></div>
+      <div class="card stat"><div class="label">Laba (pemasukan − pengeluaran)</div><div class="value ${r.summary.profit < 0 ? 'neg' : ''}">${signedRp(r.summary.profit)}</div>
+        <div class="sub">${r.summary.total ? `Margin ${Math.round((r.summary.profit / r.summary.total) * 100).toString().replace('-', '−')}%` : 'Belum ada pemasukan'}</div></div>
+    </div>
+    <div class="grid grid-3" style="margin-top:12px">
       <div class="card stat"><div class="label">Transaksi · item</div><div class="value">${r.summary.trx_count.toLocaleString('id-ID')} · ${r.summary.cups.toLocaleString('id-ID')}</div><div class="sub">Rata-rata ${rp(avgPerTrx)} per transaksi</div></div>
       <div class="card stat"><div class="label">${group === 'month' ? 'Bulan' : 'Hari'} terbaik</div><div class="value">${best ? rp(best.total) : '–'}</div><div class="sub">${best ? label(best.key) : 'Belum ada penjualan'} · ${activeDays} ${group === 'month' ? 'bulan' : 'hari'} berjualan</div></div>
     </div>
     ${r.voids.trx_count || r.closing.shortage ? `<div class="alert" style="margin-top:12px">
       ${r.voids.trx_count ? `⚠ ${r.voids.trx_count} transaksi dibatalkan (${rp(r.voids.total)}). ` : ''}
       ${r.closing.shortage ? `⚠ Kekurangan uang saat tutup kasir: ${rp(-r.closing.shortage)}. ` : ''}<a href="#/transaksi">Lihat detail</a></div>` : ''}
-    <div class="card" style="margin-top:12px"><h2>Pemasukan per ${group === 'month' ? 'bulan' : 'hari'}</h2><div id="chart"></div>
-      <details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Tampilkan tabel</summary>
-        <div class="table-wrap"><table><thead><tr><th>${group === 'month' ? 'Bulan' : 'Tanggal'}</th><th class="r">Transaksi</th><th class="r">Item</th><th class="r">Pemasukan</th></tr></thead><tbody>
-        ${r.series.map((x) => `<tr><td>${label(x.key)}</td><td class="r">${x.trx_count}</td><td class="r">${x.cups}</td><td class="r">${rp(x.total)}</td></tr>`).join('')}
-        <tr><td><strong>Total</strong></td><td class="r"><strong>${r.summary.trx_count}</strong></td><td class="r"><strong>${r.summary.cups}</strong></td><td class="r"><strong>${rp(r.summary.total)}</strong></td></tr>
-        </tbody></table></div></details>
+    <div class="card" style="margin-top:12px"><h2>Pemasukan & pengeluaran per ${group === 'month' ? 'bulan' : 'hari'}</h2><div id="chart"></div>
+      ${seriesTable(r.series, label, group === 'month' ? 'Bulan' : 'Tanggal', r.summary)}
     </div>
+    <div class="card" style="margin-top:12px"><h2>Pengeluaran per jenis</h2>${hbars(r.expenseCategories, { sub: (e) => `${e.count}×`, cls: 's2' })}</div>
     <div class="grid grid-2" style="margin-top:12px">
       <div class="card"><h2>Menu terlaris</h2>${hbars(r.products.slice(0, 15), { sub: (p) => `${p.qty} terjual` })}</div>
       <div class="stack" style="gap:12px">
@@ -650,7 +702,7 @@ async function pageLaporan(view) {
 
   barChart(view.querySelector('#chart'), r.series, {
     labelOf: (x) => group === 'month' ? BULAN[Number(x.key.slice(5, 7)) - 1] : String(Number(x.key.slice(8, 10))),
-    tipOf: (x) => `${label(x.key)}<br><strong>${rp(x.total)}</strong> · ${x.trx_count} trx`,
+    tipOf: (x) => tipHtml(label(x.key), x),
   });
   view.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => {
     reportRange.preset = b.dataset.p;
@@ -700,7 +752,7 @@ async function pageTransaksi(view) {
       <div class="card"><h2>Laporan tutup kasir</h2>
         ${closings.length ? `<div class="stack" style="gap:8px">${closings.map((c) => `<div class="trx">
           <div class="trx-head"><div><strong>${esc(c.kasir)}</strong> <span class="small muted">${fmtDate(c.local_date)} ${esc(c.local_time.slice(0, 5))}</span></div><strong>${rp(c.total_sales)}</strong></div>
-          <div class="small">${c.trx_count} transaksi · tunai seharusnya <strong>${rp(c.expected_cash)}</strong>, disetor <strong>${rp(c.actual_cash)}</strong></div>
+          <div class="small">${c.trx_count} transaksi${c.expense_cash ? ` · pengeluaran laci ${rp(c.expense_cash)}` : ''} · tunai seharusnya <strong>${rp(c.expected_cash)}</strong>, disetor <strong>${rp(c.actual_cash)}</strong></div>
           <div class="row">${diffPill(c.difference)}${c.note ? `<span class="small muted">“${esc(c.note)}”</span>` : ''}</div></div>`).join('')}</div>`
         : '<div class="empty">Belum ada kasir yang tutup kasir di periode ini.</div>'}
       </div>
@@ -712,6 +764,116 @@ async function pageTransaksi(view) {
     if (trxFilter.from > trxFilter.to) return toast('Tanggal awal harus sebelum tanggal akhir', true);
     pageTransaksi(view).catch(fail);
   });
+}
+
+// ---------- pengeluaran (kasir & pemilik) ----------
+const expFilter = { from: null, to: null };
+const SOURCE_LABEL = { laci: 'Uang laci kasir', pemilik: 'Uang pemilik' };
+
+async function pagePengeluaran(view) {
+  const owner = state.user.role === 'owner';
+  if (owner) { expFilter.from ||= `${state.today.slice(0, 7)}-01`; expFilter.to ||= state.today; }
+  const [list, cats] = await Promise.all([
+    api(owner ? `/expenses?from=${expFilter.from}&to=${expFilter.to}` : '/expenses'),
+    api('/expense-categories'),
+  ]);
+  const active = list.filter((e) => e.status === 'active');
+  const sum = (arr) => arr.reduce((s, e) => s + e.amount, 0);
+  const fromLaci = active.filter((e) => e.source === 'laci');
+  const byCat = [...active.reduce((m, e) => m.set(e.category, (m.get(e.category) || 0) + e.amount), new Map())]
+    .map(([name, total]) => ({ name, total })).sort((a, b) => b.total - a.total);
+
+  view.innerHTML = `
+    <div class="page-head"><h1>Pengeluaran</h1>
+      ${owner ? `<a class="btn" href="/api/expenses/export.csv?from=${expFilter.from}&to=${expFilter.to}">⬇ Unduh (CSV)</a>` : `<span class="muted">${fmtDateDay(state.today)}</span>`}</div>
+    <div class="grid grid-2">
+      <form class="card stack" id="f">
+        <h2>Catat pengeluaran</h2>
+        <label class="field">Jenis pengeluaran<input type="text" name="category" list="expcats" required maxlength="40" placeholder="mis. Es batu"></label>
+        <datalist id="expcats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+        <div class="chips">${cats.slice(0, 6).map((c) => `<button type="button" class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+        <label class="field">Jumlah (Rp)<input type="tel" inputmode="numeric" name="amount" required placeholder="0"></label>
+        <label class="field">Keterangan (opsional)<input type="text" name="description" maxlength="140" placeholder="mis. 2 balok es, beli di Pak Udin"></label>
+        ${owner ? `
+          <label class="field">Dibayar pakai
+            <select name="source"><option value="pemilik">Uang pemilik / rekening (tidak memengaruhi laci)</option><option value="laci">Uang laci kasir</option></select></label>
+          <label class="field">Tanggal<input type="date" name="date" value="${state.today}" max="${state.today}"></label>`
+        : '<div class="alert ok small">Pengeluaran ini dibayar dari uang laci, dan otomatis dikurangkan dari setoran saat Tutup Kasir. Simpan struk/nota belanja untuk pemilik.</div>'}
+        <button class="btn primary lg block">Simpan pengeluaran</button>
+      </form>
+      <div class="stack" style="gap:12px">
+        ${owner ? `<form class="card row" id="filter" style="align-items:flex-end">
+          <label class="field" style="flex:1;min-width:130px">Dari<input type="date" name="from" value="${expFilter.from}"></label>
+          <label class="field" style="flex:1;min-width:130px">Sampai<input type="date" name="to" value="${expFilter.to}"></label>
+          <button class="btn primary">Tampilkan</button></form>` : ''}
+        <div class="card stat"><div class="label">Total pengeluaran ${owner ? (expFilter.from === expFilter.to ? fmtDate(expFilter.from) : `${fmtDate(expFilter.from)} – ${fmtDate(expFilter.to)}`) : 'hari ini'}</div>
+          <div class="value">${rp(sum(active))}</div>
+          <div class="stat-split"><span class="k">Dari laci kasir</span><span class="v">${rp(sum(fromLaci))}</span>
+            <span class="k">Dari uang pemilik</span><span class="v">${rp(sum(active) - sum(fromLaci))}</span></div></div>
+        ${owner && byCat.length ? `<div class="card"><h2>Per jenis</h2>${hbars(byCat, { cls: 's2' })}</div>` : ''}
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px"><h2>Daftar pengeluaran</h2>
+      <div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Jenis</th>${owner ? '<th>Oleh</th>' : ''}<th class="r">Jumlah</th><th></th></tr></thead><tbody>
+      ${list.length ? list.map((e) => `<tr class="${e.status === 'deleted' ? 'void' : ''}">
+        <td class="small">${owner ? fmtDate(e.local_date) + '<br>' : ''}${esc(e.local_time.slice(0, 5))}</td>
+        <td><strong>${esc(e.category)}</strong>${e.description ? `<div class="small muted">${esc(e.description)}</div>` : ''}
+          <span class="pill">${SOURCE_LABEL[e.source]}</span>
+          ${e.status === 'deleted' ? `<span class="pill bad" style="text-decoration:none">Dihapus oleh ${esc(e.deleted_by_name)}</span>` : (e.closing_id ? '<span class="pill ok">Sudah tutup kasir</span>' : '')}</td>
+        ${owner ? `<td>${esc(e.user_name)}</td>` : ''}
+        <td class="r">${rp(e.amount)}</td>
+        <td class="r">${e.status === 'active' && (owner || !e.closing_id) ? `<button class="btn sm danger" data-del="${e.id}">Hapus</button>` : ''}</td></tr>`).join('')
+        : `<tr><td colspan="${owner ? 5 : 4}" class="empty">Belum ada pengeluaran.</td></tr>`}
+      </tbody></table></div></div>`;
+
+  const f = view.querySelector('#f');
+  const amount = f.querySelector('[name=amount]');
+  amount.addEventListener('input', () => {
+    const digits = amount.value.replace(/\D/g, '');
+    amount.value = digits ? Number(digits).toLocaleString('id-ID') : '';
+  });
+  f.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => {
+    f.querySelector('[name=category]').value = b.dataset.cat;
+    amount.focus();
+  }));
+  const dateIn = f.querySelector('[name=date]');
+  const srcIn = f.querySelector('[name=source]');
+  if (dateIn) {
+    // pengeluaran dari laci hanya untuk hari ini (karena memengaruhi setoran kasir)
+    const sync = () => { if (srcIn.value === 'laci') { dateIn.value = state.today; dateIn.disabled = true; } else dateIn.disabled = false; };
+    srcIn.addEventListener('change', sync); sync();
+  }
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(f);
+    const body = { category: fd.get('category'), description: fd.get('description'), amount: Number(String(fd.get('amount')).replace(/\D/g, '')) };
+    if (owner) { body.source = srcIn.value; body.date = dateIn.value; }
+    if (!body.amount) return toast('Isi jumlah pengeluaran', true);
+    const btn = f.querySelector('button.primary');
+    btn.disabled = true;
+    try {
+      await api('/expenses', { method: 'POST', body });
+      toast(`Pengeluaran ${rp(body.amount)} tersimpan`);
+      pagePengeluaran(view).catch(fail);
+    } catch (err) { fail(err); btn.disabled = false; }
+  });
+  view.querySelector('#filter')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    if (fd.get('from') > fd.get('to')) return toast('Tanggal awal harus sebelum tanggal akhir', true);
+    expFilter.from = fd.get('from'); expFilter.to = fd.get('to');
+    pagePengeluaran(view).catch(fail);
+  });
+  view.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => {
+    const item = list.find((x) => x.id === Number(b.dataset.del));
+    modal(`<h2>Hapus pengeluaran?</h2><p>${esc(item.category)} · <strong>${rp(item.amount)}</strong></p>
+      <p class="small muted">Catatan tetap terlihat oleh pemilik sebagai "dihapus".</p>
+      <div class="actions"><button class="btn" data-close>Batal</button><button class="btn danger" id="yes">Hapus</button></div>`, (m, close) => {
+      m.querySelector('#yes').addEventListener('click', async () => {
+        try { await api(`/expenses/${item.id}/delete`, { method: 'POST' }); close(); toast('Pengeluaran dihapus'); pagePengeluaran(view).catch(fail); } catch (err) { fail(err); }
+      });
+    });
+  }));
 }
 
 // ---------- OWNER: menu ----------
@@ -792,6 +954,8 @@ function pageAkun(view) {
   const owner = state.user.role === 'owner';
   view.innerHTML = `
     <div class="page-head"><h1>Akun</h1></div>
+    ${owner ? `<div class="card more-links-card" style="margin-bottom:12px"><h2>Kelola</h2><div class="more-links">
+      <a class="btn" href="#/menu">🥤 Menu & Harga</a><a class="btn" href="#/karyawan">👥 Karyawan</a></div></div>` : ''}
     <div class="grid grid-2">
       <div class="card stack"><h2>${esc(state.user.name)}</h2><div class="muted">${owner ? 'Pemilik' : 'Kasir'}</div>
         <button class="btn danger" id="logout">Keluar / ganti kasir</button></div>

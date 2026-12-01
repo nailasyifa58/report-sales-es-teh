@@ -33,6 +33,17 @@ function toInt(v) {
   return Number.isInteger(n) ? n : NaN;
 }
 
+function csvEsc(v) {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@]/.test(s) && !/^-?\d+$/.test(s)) s = `'${s}`; // cegah formula injection saat dibuka di Excel
+  return /[",;\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+function sendCsv(res, filename, lines) {
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send('﻿' + lines.join('\r\n'));
+}
+
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -378,15 +389,19 @@ function createApp({ db, timeZone = 'Asia/Jakarta', now = () => new Date() }) {
 
   // ---------- kasir: ringkasan shift & tutup kasir ----------
   function openShift(userId) {
-    return db.prepare(`SELECT
+    const s = db.prepare(`SELECT
         COUNT(*) AS trx_count,
         COALESCE(SUM(total),0) AS total_sales,
-        COALESCE(SUM(CASE WHEN payment_method='tunai' THEN total END),0) AS cash,
+        COALESCE(SUM(CASE WHEN payment_method='tunai' THEN total END),0) AS cash_sales,
         COALESCE(SUM(CASE WHEN payment_method='qris' THEN total END),0) AS qris,
         COALESCE(SUM(CASE WHEN payment_method='transfer' THEN total END),0) AS transfer,
         COALESCE(SUM(item_count),0) AS cups,
         MIN(local_date || ' ' || local_time) AS first_at
       FROM transactions WHERE user_id = ? AND status = 'paid' AND closing_id IS NULL`).get(userId);
+    const e = db.prepare(`SELECT COUNT(*) AS expense_count, COALESCE(SUM(amount),0) AS expense_cash
+      FROM expenses WHERE user_id = ? AND status = 'active' AND source = 'laci' AND closing_id IS NULL`).get(userId);
+    // Uang tunai yang seharusnya ada di laci = penjualan tunai - pengeluaran yang dibayar dari laci
+    return { ...s, ...e, cash: s.cash_sales - e.expense_cash };
   }
 
   api.get('/shift', auth, (req, res) => {
@@ -407,11 +422,13 @@ function createApp({ db, timeZone = 'Asia/Jakarta', now = () => new Date() }) {
     const { date, time } = localParts(d);
     const closing = tx(() => {
       const s = openShift(req.user.id);
-      if (!s.trx_count) throw new HttpError(400, 'Belum ada transaksi untuk ditutup');
-      const r = db.prepare(`INSERT INTO closings(user_id,created_at,local_date,local_time,trx_count,total_sales,expected_cash,actual_cash,difference,note)
-        VALUES(?,?,?,?,?,?,?,?,?,?)`).run(req.user.id, d.toISOString(), date, time, s.trx_count, s.total_sales, s.cash, actual, actual - s.cash, note);
+      if (!s.trx_count && !s.expense_count) throw new HttpError(400, 'Belum ada transaksi untuk ditutup');
+      const r = db.prepare(`INSERT INTO closings(user_id,created_at,local_date,local_time,trx_count,total_sales,cash_sales,expense_cash,expense_count,expected_cash,actual_cash,difference,note)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(req.user.id, d.toISOString(), date, time, s.trx_count, s.total_sales, s.cash_sales,
+        s.expense_cash, s.expense_count, s.cash, actual, actual - s.cash, note);
       const cid = Number(r.lastInsertRowid);
       db.prepare("UPDATE transactions SET closing_id = ? WHERE user_id = ? AND closing_id IS NULL AND status = 'paid'").run(cid, req.user.id);
+      db.prepare("UPDATE expenses SET closing_id = ? WHERE user_id = ? AND closing_id IS NULL AND status = 'active' AND source = 'laci'").run(cid, req.user.id);
       return db.prepare('SELECT * FROM closings WHERE id = ?').get(cid);
     });
     res.status(201).json(closing);
@@ -423,6 +440,62 @@ function createApp({ db, timeZone = 'Asia/Jakarta', now = () => new Date() }) {
     const to = isDate(req.query.to) ? req.query.to : from;
     res.json(db.prepare(`SELECT c.*, u.name AS kasir FROM closings c JOIN users u ON u.id = c.user_id
       WHERE c.local_date BETWEEN ? AND ? ORDER BY c.id DESC`).all(from, to));
+  });
+
+  // ---------- pengeluaran ----------
+  const EXP_SELECT = `SELECT e.id, e.created_at, e.local_date, e.local_time, e.category, e.description, e.amount, e.source,
+      e.status, e.deleted_at, e.closing_id, e.user_id, u.name AS user_name, du.name AS deleted_by_name
+    FROM expenses e JOIN users u ON u.id = e.user_id LEFT JOIN users du ON du.id = e.deleted_by`;
+
+  api.get('/expenses', auth, (req, res) => {
+    const today = localParts().date;
+    if (req.user.role !== 'owner') {
+      return res.json(db.prepare(`${EXP_SELECT} WHERE e.user_id = ? AND e.local_date = ? ORDER BY e.id DESC`).all(req.user.id, today));
+    }
+    const from = isDate(req.query.from) ? req.query.from : today;
+    const to = isDate(req.query.to) ? req.query.to : from;
+    res.json(db.prepare(`${EXP_SELECT} WHERE e.local_date BETWEEN ? AND ? ORDER BY e.local_date DESC, e.id DESC LIMIT 2000`).all(from, to));
+  });
+
+  api.post('/expenses', auth, (req, res) => {
+    const category = cleanText(req.body.category, 40);
+    const description = cleanText(req.body.description, 140) || null;
+    const amount = toInt(req.body.amount);
+    if (!category) throw new HttpError(400, 'Jenis pengeluaran wajib diisi');
+    if (!(amount > 0 && amount <= 1_000_000_000)) throw new HttpError(400, 'Jumlah pengeluaran tidak valid');
+    const owner = req.user.role === 'owner';
+    // Kasir selalu membayar dari laci; pemilik boleh memilih (uang laci atau uang pribadi/rekening)
+    const source = owner && req.body.source === 'pemilik' ? 'pemilik' : 'laci';
+    const d = now();
+    let { date, time } = localParts(d);
+    if (owner && req.body.date !== undefined && req.body.date !== null && req.body.date !== '') {
+      if (!isDate(req.body.date) || req.body.date > date) throw new HttpError(400, 'Tanggal tidak valid');
+      if (req.body.date !== date && source === 'laci') throw new HttpError(400, 'Pengeluaran dari laci hanya bisa dicatat untuk hari ini');
+      date = req.body.date;
+    }
+    const r = db.prepare(`INSERT INTO expenses(user_id,created_at,local_date,local_time,category,description,amount,source)
+      VALUES(?,?,?,?,?,?,?,?)`).run(req.user.id, d.toISOString(), date, time, category, description, amount, source);
+    res.status(201).json(db.prepare(`${EXP_SELECT} WHERE e.id = ?`).get(Number(r.lastInsertRowid)));
+  });
+
+  api.post('/expenses/:id/delete', auth, (req, res) => {
+    const id = toInt(req.params.id);
+    const e = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+    if (!e || e.status !== 'active') throw new HttpError(404, 'Pengeluaran tidak ditemukan');
+    if (req.user.role !== 'owner') {
+      if (e.user_id !== req.user.id || e.local_date !== localParts().date) {
+        throw new HttpError(403, 'Kasir hanya bisa menghapus pengeluarannya sendiri di hari yang sama');
+      }
+      if (e.closing_id) throw new HttpError(403, 'Pengeluaran sudah masuk tutup kasir. Minta pemilik untuk menghapus');
+    }
+    db.prepare("UPDATE expenses SET status='deleted', deleted_by=?, deleted_at=? WHERE id=?").run(req.user.id, new Date().toISOString(), id);
+    res.json(db.prepare(`${EXP_SELECT} WHERE e.id = ?`).get(id));
+  });
+
+  api.get('/expense-categories', auth, (_req, res) => {
+    const used = db.prepare(`SELECT category, COUNT(*) AS c FROM expenses WHERE status='active' GROUP BY category ORDER BY c DESC LIMIT 30`).all().map((r) => r.category);
+    const defaults = ['Bahan baku (teh, gula, sirup)', 'Es batu', 'Cup, sedotan & plastik', 'Gas / listrik / air', 'Gaji karyawan', 'Sewa tempat', 'Peralatan', 'Lain-lain'];
+    res.json([...new Set([...used, ...defaults])]);
   });
 
   // ---------- reports (owner) ----------
@@ -438,7 +511,13 @@ function createApp({ db, timeZone = 'Asia/Jakarta', now = () => new Date() }) {
   }
   const sumStmt = db.prepare(`SELECT COUNT(*) AS trx_count, COALESCE(SUM(total),0) AS total, COALESCE(SUM(item_count),0) AS cups
     FROM transactions WHERE status='paid' AND local_date BETWEEN ? AND ?`);
-  const sumRange = (a, b) => ({ from: a, to: b, ...sumStmt.get(a, b) });
+  const expStmt = db.prepare(`SELECT COUNT(*) AS expense_count, COALESCE(SUM(amount),0) AS expense
+    FROM expenses WHERE status='active' AND local_date BETWEEN ? AND ?`);
+  const sumRange = (a, b) => {
+    const s = sumStmt.get(a, b);
+    const e = expStmt.get(a, b);
+    return { from: a, to: b, ...s, ...e, profit: s.total - e.expense };
+  };
 
   api.get('/reports/summary', auth, ownerOnly, (_req, res) => {
     const today = localParts().date;
@@ -466,27 +545,34 @@ function createApp({ db, timeZone = 'Asia/Jakarta', now = () => new Date() }) {
     });
   });
 
+  function seriesData(keyExpr, from, to) {
+    const sales = db.prepare(`SELECT ${keyExpr} AS key, COUNT(*) AS trx_count, SUM(total) AS total, SUM(item_count) AS cups
+      FROM transactions WHERE status='paid' AND local_date BETWEEN ? AND ? GROUP BY key`).all(from, to);
+    const exp = db.prepare(`SELECT ${keyExpr} AS key, SUM(amount) AS expense
+      FROM expenses WHERE status='active' AND local_date BETWEEN ? AND ? GROUP BY key`).all(from, to);
+    const salesMap = new Map(sales.map((r) => [r.key, r]));
+    const expMap = new Map(exp.map((r) => [r.key, r.expense]));
+    return (key) => {
+      const s = salesMap.get(key) || { key, trx_count: 0, total: 0, cups: 0 };
+      const expense = expMap.get(key) || 0;
+      return { ...s, expense, profit: s.total - expense };
+    };
+  }
   function dailySeries(from, to) {
-    const rows = db.prepare(`SELECT local_date AS key, COUNT(*) AS trx_count, SUM(total) AS total, SUM(item_count) AS cups
-      FROM transactions WHERE status='paid' AND local_date BETWEEN ? AND ? GROUP BY local_date`).all(from, to);
-    const map = new Map(rows.map((r) => [r.key, r]));
+    const get = seriesData('local_date', from, to);
     const out = [];
-    for (let d = from, i = 0; d <= to && i < 400; d = shiftDate(d, 1), i++) {
-      out.push(map.get(d) || { key: d, trx_count: 0, total: 0, cups: 0 });
-    }
+    for (let d = from, i = 0; d <= to && i < 400; d = shiftDate(d, 1), i++) out.push(get(d));
     return out;
   }
   function monthlySeries(from, to) {
-    const rows = db.prepare(`SELECT substr(local_date,1,7) AS key, COUNT(*) AS trx_count, SUM(total) AS total, SUM(item_count) AS cups
-      FROM transactions WHERE status='paid' AND local_date BETWEEN ? AND ? GROUP BY key`).all(from, to);
-    const map = new Map(rows.map((r) => [r.key, r]));
+    const get = seriesData('substr(local_date,1,7)', from, to);
     const out = [];
     let [y, m] = from.slice(0, 7).split('-').map(Number);
     const endKey = to.slice(0, 7);
     for (let i = 0; i < 240; i++) {
       const key = `${y}-${String(m).padStart(2, '0')}`;
       if (key > endKey) break;
-      out.push(map.get(key) || { key, trx_count: 0, total: 0, cups: 0 });
+      out.push(get(key));
       m++; if (m > 12) { m = 1; y++; }
     }
     return out;
@@ -517,7 +603,22 @@ function createApp({ db, timeZone = 'Asia/Jakarta', now = () => new Date() }) {
     const closing = db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(difference),0) AS difference,
         COALESCE(SUM(CASE WHEN difference < 0 THEN difference END),0) AS shortage
       FROM closings WHERE local_date BETWEEN ? AND ?`).get(from, to);
-    res.json({ from, to, group, summary: sumRange(from, to), series, products, categories, kasir, payments, hours, voids, closing });
+    const expenseCategories = db.prepare(`SELECT category AS name, COUNT(*) AS count, SUM(amount) AS total
+      FROM expenses WHERE status='active' AND local_date BETWEEN ? AND ? GROUP BY category ORDER BY total DESC`).all(from, to);
+    res.json({ from, to, group, summary: sumRange(from, to), series, products, categories, kasir, payments, hours, voids, closing, expenseCategories });
+  });
+
+  api.get('/expenses/export.csv', auth, ownerOnly, (req, res) => {
+    const today = localParts().date;
+    const from = isDate(req.query.from) ? req.query.from : today;
+    const to = isDate(req.query.to) ? req.query.to : from;
+    const rows = db.prepare(`${EXP_SELECT} WHERE e.local_date BETWEEN ? AND ? AND e.status = 'active' ORDER BY e.local_date, e.id`).all(from, to);
+    const lines = [['Tanggal', 'Jam', 'Dicatat oleh', 'Jenis', 'Keterangan', 'Jumlah', 'Sumber uang'].join(',')];
+    for (const r of rows) {
+      lines.push([r.local_date, r.local_time, r.user_name, r.category, r.description, r.amount,
+        r.source === 'laci' ? 'Laci kasir' : 'Uang pemilik'].map(csvEsc).join(','));
+    }
+    sendCsv(res, `pengeluaran_${from}_sd_${to}.csv`, lines);
   });
 
   api.get('/reports/export.csv', auth, ownerOnly, (req, res) => {
@@ -525,10 +626,7 @@ function createApp({ db, timeZone = 'Asia/Jakarta', now = () => new Date() }) {
     const from = isDate(req.query.from) ? req.query.from : today;
     const to = isDate(req.query.to) ? req.query.to : from;
     const rows = withItems(db.prepare(`${TRX_SELECT} WHERE t.local_date BETWEEN ? AND ? ORDER BY t.id`).all(from, to));
-    const esc = (v) => {
-      const s = v === null || v === undefined ? '' : String(v);
-      return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
+    const esc = csvEsc;
     const lines = [['Kode', 'Tanggal', 'Jam', 'Kasir', 'Menu', 'Harga', 'Jumlah', 'Subtotal', 'Total Transaksi', 'Pembayaran', 'Status', 'Alasan Batal'].join(',')];
     for (const r of rows) {
       for (const it of r.items) {
@@ -536,9 +634,7 @@ function createApp({ db, timeZone = 'Asia/Jakarta', now = () => new Date() }) {
           r.payment_method, r.status === 'paid' ? 'Lunas' : 'Batal', r.void_reason].map(esc).join(','));
       }
     }
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="penjualan_${from}_sd_${to}.csv"`);
-    res.send('﻿' + lines.join('\r\n'));
+    sendCsv(res, `penjualan_${from}_sd_${to}.csv`, lines);
   });
 
   app.use('/api', api);

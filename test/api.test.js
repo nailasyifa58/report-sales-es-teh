@@ -129,3 +129,63 @@ test('PIN dikunci setelah 5 kali salah', async (t) => {
   for (let i = 0; i < 5; i++) assert.equal((await call(base, null, 'POST', '/login', { userId: id, pin: '9999' })).status, 401);
   assert.equal((await call(base, null, 'POST', '/login', { userId: id, pin: '1234' })).status, 429);
 });
+
+test('pengeluaran: mengurangi setoran laci dan masuk ke laba', async (t) => {
+  clock = new Date('2026-05-05T03:00:00Z'); // 10:00 WIB
+  const { server, base } = await start();
+  t.after(() => server.close());
+  const owner = (await call(base, null, 'POST', '/setup', { name: 'Bos', pin: '1234', sampleMenu: true })).data.token;
+  const k = (await call(base, owner, 'POST', '/users', { name: 'Sari', pin: '2222' })).data;
+  const kasir = (await call(base, null, 'POST', '/login', { userId: k.id, pin: '2222' })).data.token;
+  const products = (await call(base, kasir, 'GET', '/products')).data;
+  const thai = products.find((p) => p.name === 'Thai Tea'); // 8000
+
+  await call(base, kasir, 'POST', '/transactions', { items: [{ productId: thai.id, qty: 5 }], paymentMethod: 'tunai' }); // 40000 tunai
+
+  assert.equal((await call(base, kasir, 'POST', '/expenses', { category: '', amount: 1000 })).status, 400);
+  assert.equal((await call(base, kasir, 'POST', '/expenses', { category: 'Es batu', amount: 0 })).status, 400);
+  const es = await call(base, kasir, 'POST', '/expenses', { category: 'Es batu', description: '2 balok', amount: 10000, source: 'pemilik' });
+  assert.equal(es.status, 201);
+  assert.equal(es.data.source, 'laci'); // kasir selalu dari laci
+  const salah = await call(base, kasir, 'POST', '/expenses', { category: 'Gas', amount: 5000 });
+  assert.equal((await call(base, kasir, 'POST', `/expenses/${salah.data.id}/delete`, {})).data.status, 'deleted');
+
+  // pemilik: sewa dibayar dari uang sendiri, dicatat mundur tanggalnya
+  const sewa = await call(base, owner, 'POST', '/expenses', { category: 'Sewa tempat', amount: 500000, source: 'pemilik', date: '2026-05-01' });
+  assert.equal(sewa.status, 201);
+  assert.equal(sewa.data.local_date, '2026-05-01');
+  assert.equal((await call(base, owner, 'POST', '/expenses', { category: 'X', amount: 1, source: 'laci', date: '2026-05-01' })).status, 400);
+  assert.equal((await call(base, owner, 'POST', '/expenses', { category: 'X', amount: 1, date: '2026-06-01' })).status, 400);
+
+  // kasir hanya melihat pengeluarannya sendiri hari ini
+  assert.equal((await call(base, kasir, 'GET', '/expenses')).data.length, 2);
+  assert.equal((await call(base, kasir, 'GET', '/reports/range')).status, 403);
+
+  // tutup kasir: tunai 40000 - es batu 10000 = 30000 seharusnya di laci
+  const shift = (await call(base, kasir, 'GET', '/shift')).data.open;
+  assert.equal(shift.cash_sales, 40000);
+  assert.equal(shift.expense_cash, 10000);
+  assert.equal(shift.cash, 30000);
+  const c = (await call(base, kasir, 'POST', '/closings', { actualCash: 30000 })).data;
+  assert.equal(c.expected_cash, 30000);
+  assert.equal(c.expense_cash, 10000);
+  assert.equal(c.difference, 0);
+  assert.equal((await call(base, kasir, 'POST', `/expenses/${es.data.id}/delete`, {})).status, 403);
+
+  const sum = (await call(base, owner, 'GET', '/reports/summary')).data;
+  assert.equal(sum.today.total, 40000);
+  assert.equal(sum.today.expense, 10000);
+  assert.equal(sum.today.profit, 30000);
+  assert.equal(sum.month.expense, 510000);
+  assert.equal(sum.month.profit, 40000 - 510000);
+
+  const r = (await call(base, owner, 'GET', '/reports/range?from=2026-05-01&to=2026-05-31')).data;
+  assert.equal(r.series[0].expense, 500000);
+  assert.equal(r.series[4].profit, 30000);
+  assert.equal(r.expenseCategories[0].name, 'Sewa tempat');
+  assert.equal(r.expenseCategories.length, 2); // yang dihapus tidak dihitung
+
+  const csv = (await call(base, owner, 'GET', '/expenses/export.csv?from=2026-05-01&to=2026-05-31')).data;
+  assert.match(csv, /2026-05-05,10:00:00,Sari,Es batu,2 balok,10000,Laci kasir/);
+  assert.doesNotMatch(csv, /Gas/);
+});
