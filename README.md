@@ -40,6 +40,11 @@ setiap penjualan dicatat lewat layar kasir (ketuk menu → Bayar), dan laporan
 
 ## Menjalankan
 
+> 📖 **Belum pernah memasang aplikasi?** Ikuti **[PANDUAN.md](PANDUAN.md)**: langkah demi langkah memasang di laptop warung (gratis)
+> atau online agar bisa dipantau dari mana saja, sampai membukanya di HP.
+
+Di Windows cukup klik dua kali **`MULAI-WINDOWS.bat`**. Cara manual:
+
 Butuh **Node.js 22.13 atau lebih baru** (database memakai SQLite bawaan Node, tanpa instalasi database terpisah).
 
 ```bash
@@ -62,7 +67,7 @@ Buka `http://localhost:3000`. Saat pertama kali dibuka, isi nama usaha, nama pem
 | Variabel | Default | Keterangan |
 |---|---|---|
 | `PORT` | `3000` | Port server |
-| `DB_FILE` | `data/esteh.db` | Lokasi file database |
+| `DB_FILE` | `data/esteh.db` (di Railway: folder Volume bila dipasang) | Lokasi file database |
 | `APP_TIMEZONE` | `Asia/Jakarta` | Zona waktu untuk menentukan "hari ini" (WIB). Gunakan `Asia/Makassar` (WITA) atau `Asia/Jayapura` (WIT) bila perlu. |
 
 **Cadangkan** file `data/esteh.db` secara berkala; semua data penjualan ada di file itu.
