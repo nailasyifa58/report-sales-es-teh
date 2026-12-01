@@ -1,0 +1,17 @@
+{
+  "name": "report-sales-es-teh",
+  "version": "1.0.0",
+  "description": "Aplikasi kasir & laporan penjualan es teh (harian, bulanan, tahunan)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

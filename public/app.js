@@ -1,0 +1,821 @@
+'use strict';
+/* Kasir Es Teh — frontend (tanpa build step) */
+
+// ---------- utilities ----------
+const $root = document.getElementById('root');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const rp = (n) => 'Rp' + Math.round(Number(n) || 0).toLocaleString('id-ID');
+const rpShort = (n) => {
+  n = Number(n) || 0;
+  if (n >= 1e9) return (n / 1e9).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' M';
+  if (n >= 1e6) return (n / 1e6).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' jt';
+  if (n >= 1e3) return (n / 1e3).toLocaleString('id-ID', { maximumFractionDigits: 0 }) + ' rb';
+  return String(n);
+};
+const BULAN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const BULAN_PANJANG = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+const HARI = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+const fmtDate = (d) => { const [y, m, dd] = d.split('-').map(Number); return `${dd} ${BULAN[m - 1]} ${y}`; };
+const fmtDateDay = (d) => { const [y, m, dd] = d.split('-').map(Number); const wd = new Date(Date.UTC(y, m - 1, dd)).getUTCDay(); return `${HARI[wd]}, ${dd} ${BULAN[m - 1]}`; };
+const fmtMonth = (k) => { const [y, m] = k.split('-').map(Number); return `${BULAN_PANJANG[m - 1]} ${y}`; };
+const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const lastDayOfMonth = (y, m) => new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+const PAY_LABEL = { tunai: 'Tunai', qris: 'QRIS', transfer: 'Transfer' };
+const initials = (name) => name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+
+function pctDelta(cur, prev) {
+  if (!prev) return cur ? '<span class="muted">baru</span>' : '<span class="muted">–</span>';
+  const p = ((cur - prev) / prev) * 100;
+  const cls = p >= 0 ? 'delta-up' : 'delta-down';
+  return `<span class="${cls}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%</span>`;
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch('/api' + path, {
+    method: opts.method || 'GET',
+    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    credentials: 'same-origin',
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* empty */ }
+  if (res.status === 401 && path !== '/login' && state.user) {
+    state.user = null;
+    render();
+  }
+  if (!res.ok) throw new Error((data && data.error) || `Gagal (${res.status})`);
+  return data;
+}
+
+function toast(msg, isErr = false) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (isErr ? ' err' : '');
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), isErr ? 4000 : 2500);
+}
+const fail = (e) => toast(e.message || String(e), true);
+
+function modal(html, onMount) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}</div>`;
+  const close = () => bg.remove();
+  bg.addEventListener('click', (e) => { if (e.target === bg || e.target.closest('[data-close]')) close(); });
+  document.body.appendChild(bg);
+  const first = bg.querySelector('input, select, textarea');
+  if (first) first.focus();
+  if (onMount) onMount(bg.querySelector('.modal'), close);
+  return close;
+}
+
+function promptModal({ title, label, placeholder = '', okText = 'Simpan', danger = false }) {
+  return new Promise((resolve) => {
+    modal(`<h2>${esc(title)}</h2>
+      <form class="stack">
+        <label class="field">${esc(label)}<input type="text" name="v" placeholder="${esc(placeholder)}" required maxlength="140"></label>
+        <div class="actions"><button type="button" class="btn" data-close>Batal</button>
+        <button class="btn ${danger ? 'danger' : 'primary'}">${esc(okText)}</button></div>
+      </form>`, (m, close) => {
+      m.querySelector('[data-close]').addEventListener('click', () => resolve(null));
+      m.querySelector('form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        resolve(m.querySelector('input').value.trim());
+        close();
+      });
+    });
+  });
+}
+
+// ---------- state & routing ----------
+const state = {
+  status: null,
+  user: null,
+  shopName: 'Es Teh',
+  today: null,
+  products: [],
+  cart: new Map(), // productId -> qty
+  category: 'Semua',
+  payMethod: 'tunai',
+  cash: '',
+  cartOpen: false,
+};
+
+const OWNER_NAV = [
+  ['dashboard', '📊', 'Dashboard'], ['kasir', '🧾', 'Kasir'], ['laporan', '📈', 'Laporan'],
+  ['transaksi', '📋', 'Transaksi'], ['menu', '🥤', 'Menu'], ['karyawan', '👥', 'Karyawan'], ['akun', '⚙️', 'Akun'],
+];
+const KASIR_NAV = [
+  ['kasir', '🧾', 'Kasir'], ['riwayat', '🕘', 'Riwayat'], ['tutup', '💰', 'Tutup Kasir'], ['akun', '⚙️', 'Akun'],
+];
+const route = () => (location.hash.replace(/^#\/?/, '').split('?')[0] || '');
+const go = (r) => { if (route() === r) render(); else location.hash = '#/' + r; };
+window.addEventListener('hashchange', render);
+
+async function boot() {
+  try {
+    state.status = await api('/status');
+    state.shopName = state.status.shopName;
+    if (!state.status.needsSetup) {
+      try {
+        const me = await api('/me');
+        state.user = me.user;
+        state.today = me.today;
+        state.shopName = me.shopName;
+      } catch { /* not logged in */ }
+    }
+  } catch (e) {
+    $root.innerHTML = `<div class="auth-wrap"><div class="alert bad">Tidak bisa terhubung ke server: ${esc(e.message)}</div></div>`;
+    return;
+  }
+  render();
+}
+
+function render() {
+  document.title = state.shopName ? `${state.shopName} — Kasir` : 'Kasir Es Teh';
+  if (state.status?.needsSetup) return renderSetup();
+  if (!state.user) return renderLogin();
+  const nav = state.user.role === 'owner' ? OWNER_NAV : KASIR_NAV;
+  let r = route();
+  if (!nav.some(([k]) => k === r)) { r = nav[0][0]; history.replaceState(null, '', '#/' + r); }
+  const links = nav.map(([k, ico, label]) => `<a href="#/${k}" class="${k === r ? 'active' : ''}"><span class="ico">${ico}</span><span>${label}</span></a>`).join('');
+  $root.innerHTML = `
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand"><div class="brand-logo">🧋</div><div>${esc(state.shopName)}</div></div>
+        <nav class="nav">${links}</nav>
+        <div class="who">Masuk sebagai<br><strong>${esc(state.user.name)}</strong> · ${state.user.role === 'owner' ? 'Pemilik' : 'Kasir'}</div>
+      </aside>
+      <div style="flex:1;min-width:0">
+        <header class="topbar">
+          <div class="brand"><div class="brand-logo">🧋</div><div>${esc(state.shopName)}</div></div>
+          <div class="small muted">${esc(state.user.name)}</div>
+        </header>
+        <main class="main" id="view"></main>
+      </div>
+      <nav class="bottomnav">${links}</nav>
+    </div>`;
+  const view = document.getElementById('view');
+  const pages = { dashboard: pageDashboard, kasir: pageKasir, riwayat: pageRiwayat, tutup: pageTutup, laporan: pageLaporan, transaksi: pageTransaksi, menu: pageMenu, karyawan: pageKaryawan, akun: pageAkun };
+  // perbarui tanggal "hari ini" dari server (aplikasi bisa terbuka berhari-hari)
+  api('/me').then((me) => { state.today = me.today; return pages[r](view); }).catch(fail);
+}
+
+// ---------- setup & login ----------
+function renderSetup() {
+  $root.innerHTML = `
+    <div class="auth-wrap"><div class="auth card stack">
+      <div class="brand"><div class="brand-logo">🧋</div><div>Selamat datang!</div></div>
+      <p class="muted small" style="margin:0">Siapkan aplikasi kasir untuk usaha Anda. Akun pertama adalah akun <strong>Pemilik</strong> yang bisa melihat semua laporan.</p>
+      <form class="stack" id="f">
+        <label class="field">Nama usaha<input type="text" name="shopName" placeholder="mis. Es Teh Segar Jaya" required maxlength="60"></label>
+        <label class="field">Nama Anda (pemilik)<input type="text" name="name" required maxlength="40"></label>
+        <label class="field">PIN (4–6 angka)<input type="password" inputmode="numeric" name="pin" pattern="\\d{4,6}" required></label>
+        <label class="field">Ulangi PIN<input type="password" inputmode="numeric" name="pin2" pattern="\\d{4,6}" required></label>
+        <label class="check"><input type="checkbox" name="sampleMenu" checked> Isi dengan contoh menu es teh (bisa diubah nanti)</label>
+        <button class="btn primary lg">Mulai</button>
+      </form>
+    </div></div>`;
+  document.getElementById('f').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    if (f.get('pin') !== f.get('pin2')) return toast('PIN tidak sama', true);
+    try {
+      const r = await api('/setup', { method: 'POST', body: { shopName: f.get('shopName'), name: f.get('name'), pin: f.get('pin'), sampleMenu: !!f.get('sampleMenu') } });
+      state.status.needsSetup = false;
+      state.user = r.user;
+      state.shopName = f.get('shopName');
+      const me = await api('/me');
+      state.today = me.today;
+      location.hash = '#/dashboard';
+      render();
+    } catch (err) { fail(err); }
+  });
+}
+
+async function renderLogin() {
+  let users = [];
+  try { users = await api('/login-users'); } catch (e) { return fail(e); }
+  $root.innerHTML = `
+    <div class="auth-wrap"><div class="auth card stack" id="login">
+      <div class="brand"><div class="brand-logo">🧋</div><div>${esc(state.shopName)}</div></div>
+      <div id="step"></div>
+    </div></div>`;
+  const step = document.getElementById('step');
+  const showUsers = () => {
+    step.innerHTML = `<h2 style="text-align:center;margin-bottom:12px">Siapa yang bertugas?</h2>
+      <div class="user-list">${users.map((u) => `<button class="user-btn" data-id="${u.id}"><div class="avatar">${esc(initials(u.name))}</div><div><strong>${esc(u.name)}</strong></div><div class="small muted">${u.role === 'owner' ? 'Pemilik' : 'Kasir'}</div></button>`).join('')}</div>`;
+    step.querySelectorAll('.user-btn').forEach((b) => b.addEventListener('click', () => showPin(users.find((u) => u.id === Number(b.dataset.id)))));
+  };
+  const showPin = (u) => {
+    let pin = '';
+    step.innerHTML = `<div style="text-align:center"><div class="avatar" style="margin:0 auto 8px">${esc(initials(u.name))}</div>
+      <strong>${esc(u.name)}</strong><div class="small muted">Masukkan PIN</div></div>
+      <div class="pin-dots">${'<span></span>'.repeat(6)}</div>
+      <div class="pinpad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-k="${n}">${n}</button>`).join('')}
+        <button data-k="back" aria-label="Hapus">⌫</button><button data-k="0">0</button><button data-k="ok" style="background:var(--accent);color:var(--accent-ink)">OK</button></div>
+      <button class="btn block" style="margin-top:12px" id="back">← Ganti pengguna</button>`;
+    const dots = step.querySelectorAll('.pin-dots span');
+    const paint = () => dots.forEach((d, i) => d.classList.toggle('on', i < pin.length));
+    const submit = async () => {
+      if (pin.length < 4) return toast('PIN minimal 4 angka', true);
+      try {
+        const r = await api('/login', { method: 'POST', body: { userId: u.id, pin } });
+        state.user = r.user;
+        const me = await api('/me');
+        state.today = me.today;
+        state.cart.clear();
+        location.hash = '#/' + (r.user.role === 'owner' ? 'dashboard' : 'kasir');
+        render();
+      } catch (e) { pin = ''; paint(); fail(e); }
+    };
+    const press = (k) => {
+      if (k === 'back') pin = pin.slice(0, -1);
+      else if (k === 'ok') return submit();
+      else if (pin.length < 6) pin += k;
+      paint();
+    };
+    step.querySelectorAll('.pinpad button').forEach((b) => b.addEventListener('click', () => press(b.dataset.k)));
+    step.querySelector('#back').addEventListener('click', () => { document.removeEventListener('keydown', onKey); showUsers(); });
+    const onKey = (e) => {
+      if (!document.body.contains(step)) return document.removeEventListener('keydown', onKey);
+      if (/^\d$/.test(e.key)) press(e.key);
+      else if (e.key === 'Backspace') press('back');
+      else if (e.key === 'Enter') press('ok');
+    };
+    document.addEventListener('keydown', onKey);
+  };
+  if (!users.length) step.innerHTML = '<div class="empty">Belum ada pengguna aktif.</div>';
+  else showUsers();
+}
+
+// ---------- KASIR (POS) ----------
+async function pageKasir(view) {
+  state.products = await api('/products');
+  const cats = ['Semua', ...new Set(state.products.map((p) => p.category))];
+  if (!cats.includes(state.category)) state.category = 'Semua';
+
+  view.innerHTML = `
+    <div class="pos">
+      <section class="stack">
+        <div class="page-head" style="margin:0"><h1>Kasir</h1><span class="muted small" id="shiftInfo"></span></div>
+        <div class="chips" id="cats"></div>
+        <div class="products" id="products"></div>
+      </section>
+      <aside class="card cart" id="cart"></aside>
+    </div>
+    <button class="mobile-cartbar hidden" id="cartbar"></button>`;
+
+  const shiftInfo = view.querySelector('#shiftInfo');
+  const refreshShift = () => api('/shift').then((s) => {
+    shiftInfo.textContent = `Hari ini: ${s.today.trx_count} transaksi · ${rp(s.today.total_sales)}`;
+  }).catch(() => {});
+  refreshShift();
+
+  const catsEl = view.querySelector('#cats');
+  const prodEl = view.querySelector('#products');
+  const cartEl = view.querySelector('#cart');
+  const barEl = view.querySelector('#cartbar');
+  const byId = new Map(state.products.map((p) => [p.id, p]));
+  for (const id of state.cart.keys()) if (!byId.has(id)) state.cart.delete(id);
+
+  const total = () => [...state.cart].reduce((s, [id, q]) => s + byId.get(id).price * q, 0);
+  const count = () => [...state.cart.values()].reduce((s, q) => s + q, 0);
+
+  function drawCats() {
+    catsEl.innerHTML = cats.map((c) => `<button class="chip ${c === state.category ? 'active' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('');
+    catsEl.querySelectorAll('.chip').forEach((b) => b.addEventListener('click', () => { state.category = b.dataset.c; drawCats(); drawProducts(); }));
+  }
+  function drawProducts() {
+    const list = state.products.filter((p) => state.category === 'Semua' || p.category === state.category);
+    prodEl.innerHTML = list.length ? list.map((p) => {
+      const q = state.cart.get(p.id);
+      return `<button class="product" data-id="${p.id}">${q ? `<span class="badge">${q}</span>` : ''}
+        <span class="pname">${esc(p.name)}</span><span class="pprice">${rp(p.price)}</span></button>`;
+    }).join('') : `<div class="empty" style="grid-column:1/-1">Belum ada menu. ${state.user.role === 'owner' ? 'Tambahkan di halaman <a href="#/menu">Menu</a>.' : 'Minta pemilik menambahkan menu.'}</div>`;
+    prodEl.querySelectorAll('.product').forEach((b) => b.addEventListener('click', () => {
+      const id = Number(b.dataset.id);
+      state.cart.set(id, (state.cart.get(id) || 0) + 1);
+      drawProducts(); drawCart();
+    }));
+  }
+  function drawCart() {
+    const t = total();
+    const n = count();
+    barEl.classList.toggle('hidden', n === 0 || state.cartOpen);
+    barEl.innerHTML = `<span>🛒 ${n} item</span><span>${rp(t)} ›</span>`;
+    const cashNum = Number(String(state.cash).replace(/\D/g, '')) || 0;
+    const change = cashNum - t;
+    const quick = [...new Set([t, ...[5000, 10000, 20000, 50000, 100000].filter((v) => v > t), Math.ceil(t / 10000) * 10000].filter((v) => v >= t && v > 0))].sort((a, b) => a - b).slice(0, 6);
+    cartEl.classList.toggle('open', state.cartOpen);
+    cartEl.innerHTML = `
+      <div class="row" style="justify-content:space-between;margin-bottom:12px"><h2>Pesanan</h2>
+        <div class="row">${n ? '<button class="btn sm" id="clear">Kosongkan</button>' : ''}<button class="btn sm mobile-only" id="closeCart" style="${state.cartOpen ? '' : 'display:none'}">Tutup</button></div></div>
+      ${n ? `<div class="cart-lines">${[...state.cart].map(([id, q]) => {
+        const p = byId.get(id);
+        return `<div class="cart-line"><div><div style="font-weight:600">${esc(p.name)}</div><div class="small muted">${rp(p.price)} × ${q} = <strong>${rp(p.price * q)}</strong></div></div>
+          <div class="qty"><button data-dec="${id}" aria-label="Kurangi">−</button><span>${q}</span><button data-inc="${id}" aria-label="Tambah">+</button></div></div>`;
+      }).join('')}</div>
+      <div class="total-row"><span>Total</span><span class="big num">${rp(t)}</span></div>
+      <div class="stack" style="gap:10px">
+        <div class="pay-methods">${Object.entries(PAY_LABEL).map(([k, v]) => `<button class="chip ${state.payMethod === k ? 'active' : ''}" data-pay="${k}">${v}</button>`).join('')}</div>
+        ${state.payMethod === 'tunai' ? `
+          <label class="field">Uang diterima<input type="tel" inputmode="numeric" id="cash" placeholder="${esc(rp(t))} (uang pas)" value="${cashNum ? cashNum.toLocaleString('id-ID') : ''}"></label>
+          <div class="quick-cash">${quick.map((v) => `<button class="btn sm" data-cash="${v}">${v === t ? 'Uang pas' : rpShort(v).replace(' rb', 'rb')}</button>`).join('')}</div>
+          <div class="change ${cashNum && change < 0 ? 'bad' : ''}" id="change"><span>Kembalian</span><span class="num">${cashNum ? (change < 0 ? 'Kurang ' + rp(-change) : rp(change)) : rp(0)}</span></div>` : `<div class="alert ok small">Pastikan pembayaran ${PAY_LABEL[state.payMethod]} sudah masuk sebelum menyimpan.</div>`}
+        <button class="btn primary lg block" id="pay">✔ Bayar & Simpan</button>
+      </div>` : '<div class="empty">Ketuk menu untuk menambahkan pesanan.</div>'}`;
+
+    cartEl.querySelectorAll('[data-inc]').forEach((b) => b.addEventListener('click', () => { const id = Number(b.dataset.inc); state.cart.set(id, state.cart.get(id) + 1); drawProducts(); drawCart(); }));
+    cartEl.querySelectorAll('[data-dec]').forEach((b) => b.addEventListener('click', () => {
+      const id = Number(b.dataset.dec); const q = state.cart.get(id) - 1;
+      if (q <= 0) state.cart.delete(id); else state.cart.set(id, q);
+      if (!state.cart.size) state.cartOpen = false;
+      drawProducts(); drawCart();
+    }));
+    cartEl.querySelectorAll('[data-pay]').forEach((b) => b.addEventListener('click', () => { state.payMethod = b.dataset.pay; drawCart(); }));
+    cartEl.querySelectorAll('[data-cash]').forEach((b) => b.addEventListener('click', () => { state.cash = b.dataset.cash; drawCart(); }));
+    const cashIn = cartEl.querySelector('#cash');
+    if (cashIn) cashIn.addEventListener('input', () => {
+      const v = Number(cashIn.value.replace(/\D/g, '')) || 0;
+      state.cash = v ? String(v) : '';
+      const ch = cartEl.querySelector('#change');
+      const c = v - t;
+      ch.classList.toggle('bad', v > 0 && c < 0);
+      ch.querySelector('.num').textContent = v ? (c < 0 ? 'Kurang ' + rp(-c) : rp(c)) : rp(0);
+    });
+    cartEl.querySelector('#clear')?.addEventListener('click', () => { state.cart.clear(); state.cash = ''; state.cartOpen = false; drawProducts(); drawCart(); });
+    cartEl.querySelector('#closeCart')?.addEventListener('click', () => { state.cartOpen = false; drawCart(); });
+    cartEl.querySelector('#pay')?.addEventListener('click', pay);
+    let bd = document.querySelector('.backdrop');
+    if (state.cartOpen && !bd && window.matchMedia('(max-width: 820px)').matches) {
+      bd = document.createElement('div'); bd.className = 'backdrop';
+      bd.addEventListener('click', () => { state.cartOpen = false; drawCart(); });
+      document.body.appendChild(bd);
+    } else if (!state.cartOpen && bd) bd.remove();
+  }
+  async function pay(e) {
+    const btn = e.currentTarget;
+    const t = total();
+    const cashNum = Number(String(state.cash).replace(/\D/g, '')) || 0;
+    if (state.payMethod === 'tunai' && cashNum && cashNum < t) return toast('Uang diterima kurang', true);
+    btn.disabled = true;
+    try {
+      const trx = await api('/transactions', {
+        method: 'POST',
+        body: {
+          items: [...state.cart].map(([productId, qty]) => ({ productId, qty })),
+          paymentMethod: state.payMethod,
+          cashReceived: state.payMethod === 'tunai' ? (cashNum || t) : null,
+        },
+      });
+      state.cart.clear(); state.cash = ''; state.cartOpen = false; state.payMethod = 'tunai';
+      document.querySelector('.backdrop')?.remove();
+      drawProducts(); drawCart(); refreshShift();
+      showReceipt(trx, true);
+    } catch (err) { fail(err); btn.disabled = false; }
+  }
+  barEl.addEventListener('click', () => { state.cartOpen = true; drawCart(); });
+  drawCats(); drawProducts(); drawCart();
+}
+
+function receiptHtml(t) {
+  const change = t.payment_method === 'tunai' ? t.cash_received - t.total : 0;
+  return `<div class="receipt">
+    <div style="text-align:center;font-weight:700">${esc(state.shopName)}</div>
+    <div style="text-align:center" class="small">${esc(t.code)}<br>${fmtDate(t.local_date)} ${esc(t.local_time.slice(0, 5))} · ${esc(t.kasir)}</div>
+    <hr style="border:0;border-top:1px dashed var(--border)">
+    ${t.items.map((i) => `<div class="line"><span>${i.qty}× ${esc(i.name)}</span><span>${rp(i.subtotal)}</span></div>`).join('')}
+    <hr style="border:0;border-top:1px dashed var(--border)">
+    <div class="line"><strong>TOTAL</strong><strong>${rp(t.total)}</strong></div>
+    <div class="line"><span>${PAY_LABEL[t.payment_method]}</span><span>${rp(t.payment_method === 'tunai' ? t.cash_received : t.total)}</span></div>
+    ${t.payment_method === 'tunai' ? `<div class="line"><span>Kembali</span><span>${rp(change)}</span></div>` : ''}
+    ${t.status === 'void' ? `<div style="text-align:center;color:var(--danger);font-weight:700;margin-top:6px">DIBATALKAN: ${esc(t.void_reason)}</div>` : ''}
+  </div>`;
+}
+
+function showReceipt(t, fresh = false) {
+  const change = t.payment_method === 'tunai' ? t.cash_received - t.total : 0;
+  modal(`${fresh ? `<div class="alert ok" style="text-align:center;margin-bottom:12px">✔ Transaksi tersimpan${t.payment_method === 'tunai' ? `<div style="font-size:1.6rem;margin-top:4px">Kembalian ${rp(change)}</div>` : ''}</div>` : '<h2>Detail transaksi</h2>'}
+    ${receiptHtml(t)}
+    <div class="actions"><button class="btn" onclick="window.print()">Cetak</button><button class="btn primary" data-close>${fresh ? 'Transaksi baru' : 'Tutup'}</button></div>`);
+}
+
+function trxCard(t, { canVoid }) {
+  return `<div class="trx ${t.status === 'void' ? 'void' : ''}">
+    <div class="trx-head"><div><strong>${esc(t.local_time.slice(0, 5))}</strong> <span class="small muted">${esc(t.code)}</span></div>
+      <strong class="num">${rp(t.total)}</strong></div>
+    <div class="small">${t.items.map((i) => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+    <div class="row small" style="justify-content:space-between">
+      <div class="row"><span class="pill">${PAY_LABEL[t.payment_method]}</span>
+      ${t.status === 'void' ? `<span class="pill bad">Batal: ${esc(t.void_reason)}</span>` : (t.closing_id ? '<span class="pill ok">Sudah tutup kasir</span>' : '')}</div>
+      <div class="row"><button class="btn sm" data-detail="${t.id}">Detail</button>
+      ${canVoid && t.status === 'paid' ? `<button class="btn sm danger" data-void="${t.id}">Batalkan</button>` : ''}</div>
+    </div></div>`;
+}
+
+function bindTrxActions(el, list, reload) {
+  el.querySelectorAll('[data-detail]').forEach((b) => b.addEventListener('click', () => showReceipt(list.find((t) => t.id === Number(b.dataset.detail)))));
+  el.querySelectorAll('[data-void]').forEach((b) => b.addEventListener('click', async () => {
+    const t = list.find((x) => x.id === Number(b.dataset.void));
+    const reason = await promptModal({ title: `Batalkan ${t.code}?`, label: 'Alasan pembatalan (wajib, akan dilihat pemilik)', placeholder: 'mis. salah input menu', okText: 'Batalkan transaksi', danger: true });
+    if (!reason) return;
+    try { await api(`/transactions/${t.id}/void`, { method: 'POST', body: { reason } }); toast('Transaksi dibatalkan'); reload(); } catch (e) { fail(e); }
+  }));
+}
+
+async function pageRiwayat(view) {
+  const load = async () => {
+    const list = await api('/transactions');
+    const paid = list.filter((t) => t.status === 'paid');
+    view.innerHTML = `<div class="page-head"><h1>Riwayat hari ini</h1><span class="muted">${fmtDateDay(state.today)}</span></div>
+      <div class="grid grid-3" style="margin-bottom:16px">
+        <div class="card stat"><div class="label">Transaksi</div><div class="value">${paid.length}</div></div>
+        <div class="card stat"><div class="label">Total penjualan</div><div class="value">${rp(paid.reduce((s, t) => s + t.total, 0))}</div></div>
+        <div class="card stat"><div class="label">Item terjual</div><div class="value">${paid.reduce((s, t) => s + t.item_count, 0)}</div></div>
+      </div>
+      <div class="stack" id="list">${list.length ? list.map((t) => trxCard(t, { canVoid: !t.closing_id })).join('') : '<div class="empty card">Belum ada transaksi hari ini.</div>'}</div>`;
+    bindTrxActions(view, list, load);
+  };
+  await load();
+}
+
+async function pageTutup(view) {
+  const load = async () => {
+    const s = await api('/shift');
+    const o = s.open;
+    view.innerHTML = `<div class="page-head"><h1>Tutup Kasir</h1><span class="muted">${fmtDateDay(state.today)}</span></div>
+      <div class="grid grid-2">
+        <div class="card stack">
+          <h2>Belum disetor</h2>
+          ${o.trx_count ? `
+            <table><tbody>
+              <tr><td>Jumlah transaksi</td><td class="r">${o.trx_count}</td></tr>
+              <tr><td>Item terjual</td><td class="r">${o.cups}</td></tr>
+              <tr><td>Tunai</td><td class="r">${rp(o.cash)}</td></tr>
+              <tr><td>QRIS</td><td class="r">${rp(o.qris)}</td></tr>
+              <tr><td>Transfer</td><td class="r">${rp(o.transfer)}</td></tr>
+              <tr><td><strong>Total penjualan</strong></td><td class="r"><strong>${rp(o.total_sales)}</strong></td></tr>
+            </tbody></table>
+            <form class="stack" id="f">
+              <label class="field">Hitung uang tunai penjualan di laci (tanpa modal awal)
+                <input type="tel" inputmode="numeric" name="actual" required placeholder="${esc(rp(o.cash))}"></label>
+              <div class="change" id="diff"><span>Selisih</span><span class="num">–</span></div>
+              <label class="field">Catatan (opsional)<input type="text" name="note" maxlength="200" placeholder="mis. uang dititipkan ke Bu Ani"></label>
+              <button class="btn primary lg block">Tutup kasir & kirim laporan</button>
+            </form>` : '<div class="empty">Semua transaksi sudah ditutup. 👍</div>'}
+        </div>
+        <div class="card stack">
+          <h2>Laporan tutup kasir hari ini</h2>
+          ${s.closings.length ? s.closings.map((c) => `<div class="trx">
+            <div class="trx-head"><strong>${esc(c.local_time.slice(0, 5))}</strong><strong>${rp(c.total_sales)}</strong></div>
+            <div class="small">${c.trx_count} transaksi · tunai seharusnya ${rp(c.expected_cash)}, dihitung ${rp(c.actual_cash)}</div>
+            <div>${diffPill(c.difference)}</div></div>`).join('') : '<div class="empty">Belum ada.</div>'}
+        </div>
+      </div>`;
+    const f = view.querySelector('#f');
+    if (!f) return;
+    const inp = f.querySelector('[name=actual]');
+    inp.addEventListener('input', () => {
+      const v = Number(inp.value.replace(/\D/g, ''));
+      inp.value = inp.value.replace(/\D/g, '') ? v.toLocaleString('id-ID') : '';
+      const d = view.querySelector('#diff');
+      if (!inp.value) { d.className = 'change'; d.querySelector('.num').textContent = '–'; return; }
+      const diff = v - o.cash;
+      d.className = 'change' + (diff < 0 ? ' bad' : '');
+      d.querySelector('.num').textContent = diff === 0 ? 'Pas ✔' : (diff < 0 ? 'Kurang ' : 'Lebih ') + rp(Math.abs(diff));
+    });
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const actualCash = Number(inp.value.replace(/\D/g, ''));
+      try {
+        await api('/closings', { method: 'POST', body: { actualCash, note: f.querySelector('[name=note]').value } });
+        toast('Laporan tutup kasir terkirim ke pemilik');
+        load();
+      } catch (err) { fail(err); }
+    });
+  };
+  await load();
+}
+const diffPill = (d) => d === 0 ? '<span class="pill ok">Uang pas</span>' : d < 0 ? `<span class="pill bad">Kurang ${rp(-d)}</span>` : `<span class="pill warn">Lebih ${rp(d)}</span>`;
+
+// ---------- charts ----------
+function barChart(container, series, { labelOf, tipOf, height = 220 }) {
+  const W = Math.max(320, container.clientWidth || 600);
+  const H = height;
+  const pad = { l: 46, r: 8, t: 12, b: 26 };
+  const n = series.length;
+  const max = Math.max(1, ...series.map((s) => s.total));
+  // 4 garis bantu dengan angka bulat (mis. 0, 10rb, 20rb, 30rb, 40rb)
+  const step = (() => { const raw = max / 4; const p = 10 ** Math.floor(Math.log10(raw)); const m = raw / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p; })();
+  const niceMax = step * 4;
+  const iw = W - pad.l - pad.r; const ih = H - pad.t - pad.b;
+  const slot = iw / n; const bw = Math.max(2, Math.min(36, slot - 2));
+  const y = (v) => pad.t + ih - (v / niceMax) * ih;
+  const ticks = [0, .25, .5, .75, 1].map((f) => f * niceMax);
+  const labelEvery = Math.ceil(n / Math.floor(iw / 44));
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik penjualan">`;
+  for (const t of ticks) svg += `<line class="gridline" x1="${pad.l}" x2="${W - pad.r}" y1="${y(t)}" y2="${y(t)}"/><text class="axis" x="${pad.l - 6}" y="${y(t) + 4}" text-anchor="end">${rpShort(t)}</text>`;
+  series.forEach((s, i) => {
+    const x = pad.l + i * slot + (slot - bw) / 2;
+    const h = Math.max(0, pad.t + ih - y(s.total));
+    if (h > 0) {
+      const r = Math.min(4, bw / 2, h);
+      svg += `<path class="bar" data-i="${i}" d="M${x},${pad.t + ih} V${pad.t + ih - h + r} Q${x},${pad.t + ih - h} ${x + r},${pad.t + ih - h} H${x + bw - r} Q${x + bw},${pad.t + ih - h} ${x + bw},${pad.t + ih - h + r} V${pad.t + ih} Z"/>`;
+    }
+    if (i % labelEvery === 0) svg += `<text class="axis" x="${pad.l + i * slot + slot / 2}" y="${H - 8}" text-anchor="middle">${esc(labelOf(s))}</text>`;
+    svg += `<rect class="hit" data-i="${i}" x="${pad.l + i * slot}" y="${pad.t}" width="${slot}" height="${ih}"/>`;
+  });
+  svg += '</svg>';
+  container.classList.add('chart');
+  container.innerHTML = svg + '<div class="tooltip hidden"></div>';
+  const tip = container.querySelector('.tooltip');
+  const bars = container.querySelectorAll('.bar');
+  container.querySelectorAll('.hit').forEach((h) => {
+    const show = () => {
+      const i = Number(h.dataset.i); const s = series[i];
+      const rect = container.getBoundingClientRect(); const scale = rect.width / W;
+      tip.innerHTML = tipOf(s);
+      tip.style.left = `${(pad.l + i * slot + slot / 2) * scale}px`;
+      tip.style.top = `${y(s.total) * scale}px`;
+      tip.classList.remove('hidden');
+      bars.forEach((b) => b.classList.toggle('dim', Number(b.dataset.i) !== i));
+    };
+    h.addEventListener('mouseenter', show);
+    h.addEventListener('click', show);
+  });
+  container.addEventListener('mouseleave', () => { tip.classList.add('hidden'); bars.forEach((b) => b.classList.remove('dim')); });
+}
+
+function hbars(rows, { val = (r) => r.total, fmt = rp, sub = () => '' } = {}) {
+  if (!rows.length) return '<div class="empty">Belum ada data.</div>';
+  const max = Math.max(...rows.map(val), 1);
+  return `<div class="hbars">${rows.map((r) => `<div class="hbar"><div class="top"><span>${esc(r.name)} <span class="muted small">${sub(r)}</span></span><strong class="num">${fmt(val(r))}</strong></div>
+    <div class="track"><div class="fill" style="width:${(val(r) / max) * 100}%"></div></div></div>`).join('')}</div>`;
+}
+
+// ---------- OWNER: dashboard ----------
+async function pageDashboard(view) {
+  const s = await api('/reports/summary');
+  const y = state.today.slice(0, 4); const m = Number(state.today.slice(5, 7));
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Dashboard</h1><div class="muted small">${fmtDateDay(state.today)} ${y}</div></div>
+      <a class="btn" href="#/laporan">Lihat laporan lengkap →</a></div>
+    <div class="grid grid-3">
+      <div class="card stat"><div class="label">Pemasukan hari ini</div><div class="value">${rp(s.today.total)}</div>
+        <div class="sub">${s.today.trx_count} transaksi · ${s.today.cups} item</div><div class="sub">${pctDelta(s.today.total, s.yesterday.total)} vs kemarin (${rp(s.yesterday.total)})</div></div>
+      <div class="card stat"><div class="label">Pemasukan ${BULAN_PANJANG[m - 1]}</div><div class="value">${rp(s.month.total)}</div>
+        <div class="sub">${s.month.trx_count} transaksi · ${s.month.cups} item</div><div class="sub">${pctDelta(s.month.total, s.lastMonth.total)} vs bulan lalu (${rp(s.lastMonth.total)})</div></div>
+      <div class="card stat"><div class="label">Pemasukan tahun ${y}</div><div class="value">${rp(s.year.total)}</div>
+        <div class="sub">${s.year.trx_count} transaksi · ${s.year.cups} item</div><div class="sub">Tahun lalu: ${rp(s.lastYear.total)}</div></div>
+    </div>
+    ${s.voidToday.c ? `<div class="alert" style="margin-top:12px">⚠ Ada ${s.voidToday.c} transaksi dibatalkan hari ini (${rp(s.voidToday.total)}). <a href="#/transaksi">Periksa alasannya</a>.</div>` : ''}
+    <div class="grid grid-2" style="margin-top:12px">
+      <div class="card"><h2>Pemasukan 7 hari terakhir</h2><div id="c7"></div></div>
+      <div class="card"><h2>Kasir hari ini</h2>
+        ${s.kasirToday.length ? `<div class="table-wrap"><table><thead><tr><th>Kasir</th><th class="r">Trx</th><th class="r">Total</th><th class="r">Jam</th></tr></thead><tbody>
+          ${s.kasirToday.map((k) => `<tr><td>${esc(k.name)}</td><td class="r">${k.trx_count}</td><td class="r">${rp(k.total)}</td><td class="r">${esc(k.last_time.slice(0, 5))}</td></tr>`).join('')}</tbody></table></div>`
+        : '<div class="empty">Belum ada penjualan hari ini.</div>'}
+      </div>
+    </div>`;
+  barChart(view.querySelector('#c7'), s.last7, {
+    labelOf: (d) => HARI[new Date(d.key + 'T00:00:00Z').getUTCDay()],
+    tipOf: (d) => `${fmtDateDay(d.key)}<br><strong>${rp(d.total)}</strong> · ${d.trx_count} trx`,
+  });
+}
+
+// ---------- OWNER: laporan ----------
+const reportRange = { preset: 'month', from: null, to: null };
+function presetRange(p, today) {
+  const y = Number(today.slice(0, 4)); const m = Number(today.slice(5, 7));
+  switch (p) {
+    case 'today': return [today, today];
+    case 'yesterday': return [addDays(today, -1), addDays(today, -1)];
+    case '7d': return [addDays(today, -6), today];
+    case '30d': return [addDays(today, -29), today];
+    case 'month': return [`${today.slice(0, 7)}-01`, lastDayOfMonth(y, m)];
+    case 'lastmonth': { const ly = m === 1 ? y - 1 : y; const lm = m === 1 ? 12 : m - 1; return [`${ly}-${String(lm).padStart(2, '0')}-01`, lastDayOfMonth(ly, lm)]; }
+    case 'year': return [`${y}-01-01`, `${y}-12-31`];
+    case 'lastyear': return [`${y - 1}-01-01`, `${y - 1}-12-31`];
+    default: return [reportRange.from || today, reportRange.to || today];
+  }
+}
+const PRESETS = [['today', 'Hari ini'], ['yesterday', 'Kemarin'], ['7d', '7 hari'], ['30d', '30 hari'], ['month', 'Bulan ini'], ['lastmonth', 'Bulan lalu'], ['year', 'Tahun ini'], ['lastyear', 'Tahun lalu'], ['custom', 'Pilih tanggal']];
+
+async function pageLaporan(view) {
+  const [from, to] = presetRange(reportRange.preset, state.today);
+  reportRange.from = from; reportRange.to = to;
+  const days = (Date.parse(to) - Date.parse(from)) / 864e5 + 1;
+  const group = days > 62 ? 'month' : 'day';
+  const r = await api(`/reports/range?from=${from}&to=${to}&group=${group}`);
+  const avgPerTrx = r.summary.trx_count ? r.summary.total / r.summary.trx_count : 0;
+  const activeDays = r.series.filter((x) => x.total > 0).length;
+  const best = r.series.reduce((a, b) => (b.total > (a?.total || 0) ? b : a), null);
+  const label = group === 'month' ? fmtMonth : fmtDateDay;
+  view.innerHTML = `
+    <div class="page-head"><h1>Laporan Penjualan</h1>
+      <a class="btn" href="/api/reports/export.csv?from=${from}&to=${to}">⬇ Unduh Excel (CSV)</a></div>
+    <div class="card stack" style="margin-bottom:12px">
+      <div class="chips">${PRESETS.map(([k, v]) => `<button class="chip ${reportRange.preset === k ? 'active' : ''}" data-p="${k}">${v}</button>`).join('')}</div>
+      <form class="row" id="custom">
+        <label class="field" style="flex:1;min-width:140px">Dari<input type="date" name="from" value="${from}"></label>
+        <label class="field" style="flex:1;min-width:140px">Sampai<input type="date" name="to" value="${to}"></label>
+        <button class="btn primary" style="align-self:flex-end">Terapkan</button>
+      </form>
+    </div>
+    <div class="grid grid-3">
+      <div class="card stat"><div class="label">Total pemasukan</div><div class="value">${rp(r.summary.total)}</div><div class="sub">${fmtDate(from)}${from !== to ? ' – ' + fmtDate(to) : ''}</div></div>
+      <div class="card stat"><div class="label">Transaksi · item</div><div class="value">${r.summary.trx_count.toLocaleString('id-ID')} · ${r.summary.cups.toLocaleString('id-ID')}</div><div class="sub">Rata-rata ${rp(avgPerTrx)} per transaksi</div></div>
+      <div class="card stat"><div class="label">${group === 'month' ? 'Bulan' : 'Hari'} terbaik</div><div class="value">${best ? rp(best.total) : '–'}</div><div class="sub">${best ? label(best.key) : 'Belum ada penjualan'} · ${activeDays} ${group === 'month' ? 'bulan' : 'hari'} berjualan</div></div>
+    </div>
+    ${r.voids.trx_count || r.closing.shortage ? `<div class="alert" style="margin-top:12px">
+      ${r.voids.trx_count ? `⚠ ${r.voids.trx_count} transaksi dibatalkan (${rp(r.voids.total)}). ` : ''}
+      ${r.closing.shortage ? `⚠ Kekurangan uang saat tutup kasir: ${rp(-r.closing.shortage)}. ` : ''}<a href="#/transaksi">Lihat detail</a></div>` : ''}
+    <div class="card" style="margin-top:12px"><h2>Pemasukan per ${group === 'month' ? 'bulan' : 'hari'}</h2><div id="chart"></div>
+      <details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Tampilkan tabel</summary>
+        <div class="table-wrap"><table><thead><tr><th>${group === 'month' ? 'Bulan' : 'Tanggal'}</th><th class="r">Transaksi</th><th class="r">Item</th><th class="r">Pemasukan</th></tr></thead><tbody>
+        ${r.series.map((x) => `<tr><td>${label(x.key)}</td><td class="r">${x.trx_count}</td><td class="r">${x.cups}</td><td class="r">${rp(x.total)}</td></tr>`).join('')}
+        <tr><td><strong>Total</strong></td><td class="r"><strong>${r.summary.trx_count}</strong></td><td class="r"><strong>${r.summary.cups}</strong></td><td class="r"><strong>${rp(r.summary.total)}</strong></td></tr>
+        </tbody></table></div></details>
+    </div>
+    <div class="grid grid-2" style="margin-top:12px">
+      <div class="card"><h2>Menu terlaris</h2>${hbars(r.products.slice(0, 15), { sub: (p) => `${p.qty} terjual` })}</div>
+      <div class="stack" style="gap:12px">
+        <div class="card"><h2>Per kategori</h2>${hbars(r.categories, { sub: (p) => `${p.qty} item` })}</div>
+        <div class="card"><h2>Per kasir</h2>${hbars(r.kasir, { sub: (p) => `${p.trx_count} trx` })}</div>
+        <div class="card"><h2>Metode pembayaran</h2>${hbars(r.payments.map((p) => ({ ...p, name: PAY_LABEL[p.name] || p.name })), { sub: (p) => `${p.trx_count} trx` })}</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px"><h2>Jam ramai</h2>${hbars(r.hours.map((h) => ({ ...h, name: `${String(h.hour).padStart(2, '0')}.00–${String(h.hour + 1).padStart(2, '0')}.00` })), { sub: (h) => `${h.trx_count} trx` })}</div>`;
+
+  barChart(view.querySelector('#chart'), r.series, {
+    labelOf: (x) => group === 'month' ? BULAN[Number(x.key.slice(5, 7)) - 1] : String(Number(x.key.slice(8, 10))),
+    tipOf: (x) => `${label(x.key)}<br><strong>${rp(x.total)}</strong> · ${x.trx_count} trx`,
+  });
+  view.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => {
+    reportRange.preset = b.dataset.p;
+    if (b.dataset.p === 'custom') { view.querySelector('#custom [name=from]').focus(); return; }
+    pageLaporan(view).catch(fail);
+  }));
+  view.querySelector('#custom').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    if (f.get('from') > f.get('to')) return toast('Tanggal awal harus sebelum tanggal akhir', true);
+    reportRange.preset = 'custom'; reportRange.from = f.get('from'); reportRange.to = f.get('to');
+    pageLaporan(view).catch(fail);
+  });
+}
+
+// ---------- OWNER: transaksi & tutup kasir ----------
+const trxFilter = { from: null, to: null, userId: '', status: '' };
+async function pageTransaksi(view) {
+  trxFilter.from ||= state.today; trxFilter.to ||= state.today;
+  const [users, list, closings] = await Promise.all([
+    api('/users'),
+    api(`/transactions?from=${trxFilter.from}&to=${trxFilter.to}&userId=${trxFilter.userId}&status=${trxFilter.status}`),
+    api(`/closings?from=${trxFilter.from}&to=${trxFilter.to}`),
+  ]);
+  const paid = list.filter((t) => t.status === 'paid');
+  view.innerHTML = `
+    <div class="page-head"><h1>Transaksi</h1></div>
+    <form class="card row" id="f" style="margin-bottom:12px;align-items:flex-end">
+      <label class="field" style="flex:1;min-width:130px">Dari<input type="date" name="from" value="${trxFilter.from}"></label>
+      <label class="field" style="flex:1;min-width:130px">Sampai<input type="date" name="to" value="${trxFilter.to}"></label>
+      <label class="field" style="flex:1;min-width:130px">Kasir<select name="userId"><option value="">Semua</option>${users.map((u) => `<option value="${u.id}" ${String(u.id) === String(trxFilter.userId) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></label>
+      <label class="field" style="flex:1;min-width:130px">Status<select name="status"><option value="">Semua</option><option value="paid" ${trxFilter.status === 'paid' ? 'selected' : ''}>Lunas</option><option value="void" ${trxFilter.status === 'void' ? 'selected' : ''}>Dibatalkan</option></select></label>
+      <button class="btn primary">Tampilkan</button>
+    </form>
+    <div class="grid grid-2">
+      <div class="card"><h2>Daftar transaksi <span class="muted small">(${paid.length} lunas · ${rp(paid.reduce((s, t) => s + t.total, 0))})</span></h2>
+        <div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Kasir</th><th>Pesanan</th><th class="r">Total</th><th></th></tr></thead><tbody>
+        ${list.length ? list.map((t) => `<tr class="${t.status === 'void' ? 'void' : ''}">
+          <td class="small">${trxFilter.from !== trxFilter.to ? fmtDate(t.local_date) + '<br>' : ''}${esc(t.local_time.slice(0, 5))}</td>
+          <td>${esc(t.kasir)}</td>
+          <td class="small">${t.items.map((i) => `${i.qty}× ${esc(i.name)}`).join(', ')}<br><span class="pill">${PAY_LABEL[t.payment_method]}</span>
+            ${t.status === 'void' ? `<span class="pill bad" style="text-decoration:none">Batal oleh ${esc(t.voided_by_name)}: ${esc(t.void_reason)}</span>` : ''}</td>
+          <td class="r">${rp(t.total)}</td>
+          <td class="r"><div class="row" style="justify-content:flex-end;flex-wrap:nowrap"><button class="btn sm" data-detail="${t.id}">Detail</button>${t.status === 'paid' ? `<button class="btn sm danger" data-void="${t.id}">Batal</button>` : ''}</div></td></tr>`).join('')
+          : '<tr><td colspan="5" class="empty">Tidak ada transaksi.</td></tr>'}
+        </tbody></table></div></div>
+      <div class="card"><h2>Laporan tutup kasir</h2>
+        ${closings.length ? `<div class="stack" style="gap:8px">${closings.map((c) => `<div class="trx">
+          <div class="trx-head"><div><strong>${esc(c.kasir)}</strong> <span class="small muted">${fmtDate(c.local_date)} ${esc(c.local_time.slice(0, 5))}</span></div><strong>${rp(c.total_sales)}</strong></div>
+          <div class="small">${c.trx_count} transaksi · tunai seharusnya <strong>${rp(c.expected_cash)}</strong>, disetor <strong>${rp(c.actual_cash)}</strong></div>
+          <div class="row">${diffPill(c.difference)}${c.note ? `<span class="small muted">“${esc(c.note)}”</span>` : ''}</div></div>`).join('')}</div>`
+        : '<div class="empty">Belum ada kasir yang tutup kasir di periode ini.</div>'}
+      </div>
+    </div>`;
+  bindTrxActions(view, list, () => pageTransaksi(view).catch(fail));
+  view.querySelector('#f').addEventListener('submit', (e) => {
+    e.preventDefault();
+    Object.assign(trxFilter, Object.fromEntries(new FormData(e.target)));
+    if (trxFilter.from > trxFilter.to) return toast('Tanggal awal harus sebelum tanggal akhir', true);
+    pageTransaksi(view).catch(fail);
+  });
+}
+
+// ---------- OWNER: menu ----------
+async function pageMenu(view) {
+  const list = await api('/products?all=1');
+  const cats = [...new Set(list.map((p) => p.category))];
+  view.innerHTML = `
+    <div class="page-head"><h1>Menu & Harga</h1><button class="btn primary" id="add">+ Tambah menu</button></div>
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>Menu</th><th>Kategori</th><th class="r">Harga</th><th>Status</th><th></th></tr></thead>
+      <tbody>${list.length ? list.map((p) => `<tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.category)}</td><td class="r">${rp(p.price)}</td>
+        <td>${p.active ? '<span class="pill ok">Dijual</span>' : '<span class="pill">Disembunyikan</span>'}</td>
+        <td class="r"><button class="btn sm" data-edit="${p.id}">Ubah</button></td></tr>`).join('') : '<tr><td colspan="5" class="empty">Belum ada menu.</td></tr>'}</tbody>
+    </table></div>
+    <p class="small muted">Mengubah harga tidak mengubah transaksi lama. Menu yang tidak dijual lagi cukup disembunyikan agar laporan lama tetap utuh.</p></div>`;
+  const form = (p = {}) => modal(`<h2>${p.id ? 'Ubah menu' : 'Tambah menu'}</h2>
+    <form class="stack">
+      <label class="field">Nama menu / varian<input type="text" name="name" required maxlength="60" value="${esc(p.name || '')}" placeholder="mis. Es Teh Leci Jumbo"></label>
+      <label class="field">Kategori<input type="text" name="category" list="catlist" maxlength="40" value="${esc(p.category || cats[0] || 'Es Teh')}"></label>
+      <datalist id="catlist">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+      <label class="field">Harga (Rp)<input type="number" name="price" required min="0" step="500" value="${p.price ?? ''}"></label>
+      ${p.id ? `<label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> Tampilkan di kasir (dijual)</label>` : ''}
+      <div class="actions"><button type="button" class="btn" data-close>Batal</button><button class="btn primary">Simpan</button></div>
+    </form>`, (m, close) => {
+    m.querySelector('form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const body = { name: f.get('name'), category: f.get('category'), price: Number(f.get('price')), active: p.id ? !!f.get('active') : true };
+      try {
+        await api(p.id ? `/products/${p.id}` : '/products', { method: p.id ? 'PUT' : 'POST', body });
+        close(); toast('Menu disimpan'); pageMenu(view).catch(fail);
+      } catch (err) { fail(err); }
+    });
+  });
+  view.querySelector('#add').addEventListener('click', () => form());
+  view.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => form(list.find((p) => p.id === Number(b.dataset.edit)))));
+}
+
+// ---------- OWNER: karyawan ----------
+async function pageKaryawan(view) {
+  const list = await api('/users');
+  view.innerHTML = `
+    <div class="page-head"><h1>Karyawan</h1><button class="btn primary" id="add">+ Tambah karyawan</button></div>
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>Nama</th><th>Peran</th><th>Status</th><th></th></tr></thead>
+      <tbody>${list.map((u) => `<tr><td><strong>${esc(u.name)}</strong></td><td>${u.role === 'owner' ? 'Pemilik' : 'Kasir'}</td>
+        <td>${u.active ? '<span class="pill ok">Aktif</span>' : '<span class="pill">Nonaktif</span>'}</td>
+        <td class="r"><button class="btn sm" data-edit="${u.id}">Ubah / Reset PIN</button></td></tr>`).join('')}</tbody>
+    </table></div>
+    <p class="small muted">Setiap karyawan login dengan PIN sendiri, sehingga setiap penjualan tercatat atas nama kasir yang melayani.</p></div>`;
+  const form = (u = null) => modal(`<h2>${u ? 'Ubah karyawan' : 'Tambah karyawan'}</h2>
+    <form class="stack">
+      <label class="field">Nama<input type="text" name="name" required maxlength="40" value="${esc(u?.name || '')}"></label>
+      ${u ? '' : '<label class="field">Peran<select name="role"><option value="kasir">Kasir</option><option value="owner">Pemilik (akses semua laporan)</option></select></label>'}
+      <label class="field">${u ? 'PIN baru (kosongkan jika tidak diubah)' : 'PIN (4–6 angka)'}<input type="password" inputmode="numeric" name="pin" pattern="\\d{4,6}" ${u ? '' : 'required'}></label>
+      ${u && u.id !== state.user.id ? `<label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> Akun aktif (bisa login)</label>` : ''}
+      <div class="actions"><button type="button" class="btn" data-close>Batal</button><button class="btn primary">Simpan</button></div>
+    </form>`, (m, close) => {
+    m.querySelector('form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const body = { name: f.get('name') };
+      if (f.get('pin')) body.pin = f.get('pin');
+      if (!u) body.role = f.get('role');
+      else if (u.id !== state.user.id) body.active = !!f.get('active');
+      try {
+        await api(u ? `/users/${u.id}` : '/users', { method: u ? 'PUT' : 'POST', body });
+        close(); toast('Data karyawan disimpan'); pageKaryawan(view).catch(fail);
+      } catch (err) { fail(err); }
+    });
+  });
+  view.querySelector('#add').addEventListener('click', () => form());
+  view.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => form(list.find((u) => u.id === Number(b.dataset.edit)))));
+}
+
+// ---------- akun ----------
+function pageAkun(view) {
+  const owner = state.user.role === 'owner';
+  view.innerHTML = `
+    <div class="page-head"><h1>Akun</h1></div>
+    <div class="grid grid-2">
+      <div class="card stack"><h2>${esc(state.user.name)}</h2><div class="muted">${owner ? 'Pemilik' : 'Kasir'}</div>
+        <button class="btn danger" id="logout">Keluar / ganti kasir</button></div>
+      <form class="card stack" id="pin"><h2>Ganti PIN</h2>
+        <label class="field">PIN lama<input type="password" inputmode="numeric" name="oldPin" required></label>
+        <label class="field">PIN baru (4–6 angka)<input type="password" inputmode="numeric" name="newPin" pattern="\\d{4,6}" required></label>
+        <button class="btn primary">Simpan PIN</button></form>
+      ${owner ? `<form class="card stack" id="shop"><h2>Pengaturan usaha</h2>
+        <label class="field">Nama usaha<input type="text" name="shopName" required maxlength="60" value="${esc(state.shopName)}"></label>
+        <button class="btn primary">Simpan</button></form>` : ''}
+    </div>`;
+  view.querySelector('#logout').addEventListener('click', async () => {
+    try { await api('/logout', { method: 'POST' }); } catch { /* ignore */ }
+    state.user = null; state.cart.clear(); location.hash = ''; render();
+  });
+  view.querySelector('#pin').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try { await api('/me/pin', { method: 'PUT', body: { oldPin: f.get('oldPin'), newPin: f.get('newPin') } }); e.target.reset(); toast('PIN diganti'); } catch (err) { fail(err); }
+  });
+  view.querySelector('#shop')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { const r = await api('/settings', { method: 'PUT', body: { shopName: new FormData(e.target).get('shopName') } }); state.shopName = r.shopName; toast('Disimpan'); render(); } catch (err) { fail(err); }
+  });
+}
+
+boot();
