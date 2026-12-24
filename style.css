@@ -283,3 +283,9 @@ tr.void td { color: var(--text-2); text-decoration: line-through; }
 .hbar .fill.s2 { background: var(--series-2); }
 .more-links { display: grid; gap: 8px; }
 @media (min-width: 821px) { .more-links-card { display: none; } }
+/* status offline / antrean transaksi */
+.offlinebar {
+  display: block; margin: 12px 16px 0; padding: 8px 14px; border-radius: 10px; font-size: .85rem; font-weight: 600;
+  background: var(--text); color: var(--surface); text-align: center; text-decoration: none;
+}
+@media print { .offlinebar { display: none !important; } }

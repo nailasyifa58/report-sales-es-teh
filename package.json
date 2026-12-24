@@ -1,17 +1,14 @@
 {
   "name": "report-sales-es-teh",
-  "version": "1.0.0",
-  "description": "Aplikasi kasir & laporan penjualan es teh (harian, bulanan, tahunan)",
-  "main": "src/server.js",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Aplikasi kasir & laporan es teh: situs statis (GitHub Pages) + Supabase",
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning src/server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
-  },
-  "engines": {
-    "node": ">=22.13"
+    "test": "node --test test/*.test.js",
+    "tiruan": "node test/postgrest-tiruan.js"
   },
   "license": "MIT",
-  "dependencies": {
-    "express": "^4.21.2"
+  "devDependencies": {
+    "pg": "^8.13.1"
   }
 }

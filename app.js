@@ -30,21 +30,122 @@ function pctDelta(cur, prev) {
   return `<span class="${cls}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%</span>`;
 }
 
-async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, {
-    method: opts.method || 'GET',
-    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-    credentials: 'same-origin',
-  });
-  let data = null;
-  try { data = await res.json(); } catch { /* empty */ }
-  if (res.status === 401 && path !== '/login' && state.user) {
-    state.user = null;
-    render();
+// ---------- koneksi ke Supabase ----------
+// Semua data disimpan di Supabase dan diakses lewat fungsi public.kasir_* (lihat supabase.sql).
+const STORE = { token: 'esteh.token', user: 'esteh.user', products: 'esteh.products', queue: 'esteh.antrean', meta: 'esteh.meta' };
+const loadLS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const saveLS = (k, v) => { if (v === null || v === undefined) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); };
+
+class OfflineError extends Error {}
+const configured = () => typeof AWAN === 'object' && /^https?:\/\//.test(AWAN.url || '') && !!AWAN.key && !/GANTI/i.test(AWAN.url + AWAN.key);
+let sb = null;
+function client() {
+  if (!sb) {
+    sb = window.supabase.createClient(AWAN.url, AWAN.key, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
   }
-  if (!res.ok) throw new Error((data && data.error) || `Gagal (${res.status})`);
-  return data;
+  return sb;
+}
+
+// rpc('summary', {...}) memanggil public.kasir_summary dengan token sesi otomatis
+async function rpc(fn, args = {}, { auth = true } = {}) {
+  const params = auth ? { p_token: loadLS(STORE.token, null), ...args } : args;
+  let res;
+  try { res = await client().rpc('kasir_' + fn, params); } catch (e) { throw new OfflineError('Tidak ada koneksi internet'); }
+  if (res.error) {
+    if (!res.status || /Failed to fetch|NetworkError|Load failed|fetch failed/i.test(res.error.message || '')) {
+      throw new OfflineError('Tidak ada koneksi internet');
+    }
+    if (res.error.hint === 'login') {
+      saveLS(STORE.token, null); saveLS(STORE.user, null);
+      if (state.user) { state.user = null; render(); }
+    }
+    throw new Error(res.error.message || 'Terjadi kesalahan');
+  }
+  return res.data;
+}
+
+// ---------- antrean transaksi offline ----------
+// Jika internet putus saat kasir menekan "Bayar", transaksi disimpan di HP lalu dikirim otomatis saat online.
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
+  : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
+const queue = () => loadLS(STORE.queue, []);
+const myQueue = () => queue().filter((q) => state.user && q.user_id === state.user.id);
+let flushing = null;
+function flushQueue() {
+  if (flushing) return flushing;
+  flushing = (async () => {
+    let sent = 0;
+    for (const q of myQueue()) {
+      if (q.error) continue;
+      try {
+        await rpc('create_transaction', { p_items: q.items, p_payment_method: q.payment_method, p_cash_received: q.cash_received, p_note: null, p_client_id: q.client_id, p_client_time: q.client_time });
+        saveLS(STORE.queue, queue().filter((x) => x.client_id !== q.client_id));
+        sent++;
+      } catch (e) {
+        if (e instanceof OfflineError || !state.user) break;
+        saveLS(STORE.queue, queue().map((x) => (x.client_id === q.client_id ? { ...x, error: e.message } : x)));
+      }
+    }
+    if (sent) toast(`${sent} transaksi offline berhasil dikirim`);
+    updateOfflineBar();
+    return sent;
+  })().finally(() => { flushing = null; });
+  return flushing;
+}
+function updateOfflineBar() {
+  let bar = document.getElementById('offlinebar');
+  const pending = myQueue();
+  const msg = !navigator.onLine ? `📴 Sedang offline${pending.length ? ` · ${pending.length} transaksi menunggu dikirim` : ' · transaksi tetap bisa dicatat'}`
+    : pending.some((q) => q.error) ? '⚠ Ada transaksi offline yang ditolak server. Buka Riwayat.'
+      : pending.length ? `⏳ Mengirim ${pending.length} transaksi offline…` : '';
+  if (!msg || !state.user) { bar?.remove(); return; }
+  const main = document.getElementById('view');
+  if (!main) { bar?.remove(); return; }
+  if (!bar || bar.nextElementSibling !== main) {
+    bar?.remove();
+    bar = document.createElement('a'); bar.id = 'offlinebar'; bar.className = 'offlinebar'; bar.href = '#/riwayat';
+    main.before(bar); // di atas isi halaman, tidak menutupi tombol apa pun
+  }
+  bar.textContent = msg;
+}
+window.addEventListener('online', () => { updateOfflineBar(); flushQueue(); });
+window.addEventListener('offline', updateOfflineBar);
+setInterval(() => { if (state.user && myQueue().some((q) => !q.error)) flushQueue(); }, 30000);
+
+// ---------- unduh CSV (dibuat di HP/komputer, tidak perlu server) ----------
+function csvCell(v) {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+$/.test(s)) s = "'" + s; // cegah rumus berbahaya saat dibuka di Excel
+  return /[",\n\r;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+function downloadCsv(filename, rows) {
+  const text = '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+async function exportSales(from, to) {
+  const list = (await rpc('transactions', { p_from: from, p_to: to, p_user_id: null, p_status: null, p_limit: 50000 })).reverse();
+  const rows = [['Kode', 'Tanggal', 'Jam', 'Kasir', 'Menu', 'Harga', 'Jumlah', 'Subtotal', 'Total Transaksi', 'Pembayaran', 'Status', 'Alasan Batal']];
+  for (const t of list) for (const i of t.items) {
+    rows.push([t.code, t.local_date, t.local_time, t.kasir, i.name, i.price, i.qty, i.subtotal, t.total, t.payment_method, t.status === 'paid' ? 'Lunas' : 'Batal', t.void_reason]);
+  }
+  downloadCsv(`penjualan_${from}_sd_${to}.csv`, rows);
+}
+async function exportExpenses(from, to) {
+  const list = (await rpc('expenses', { p_from: from, p_to: to })).filter((e) => e.status === 'active').reverse();
+  const rows = [['Tanggal', 'Jam', 'Dicatat oleh', 'Jenis', 'Keterangan', 'Jumlah', 'Sumber uang']];
+  for (const e of list) rows.push([e.local_date, e.local_time, e.user_name, e.category, e.description, e.amount, e.source === 'laci' ? 'Laci kasir' : 'Uang pemilik']);
+  downloadCsv(`pengeluaran_${from}_sd_${to}.csv`, rows);
+}
+function bindCsv(el, selector, fn) {
+  el.querySelectorAll(selector).forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await fn(b.dataset.from, b.dataset.to); } catch (e) { fail(e); } finally { b.disabled = false; }
+  }));
 }
 
 function toast(msg, isErr = false) {
@@ -107,6 +208,7 @@ const OWNER_NAV = [
   ['transaksi', '📋', 'Transaksi'], ['pengeluaran', '💸', 'Pengeluaran', { mobileLabel: 'Biaya' }],
   ['menu', '🥤', 'Menu', { mobile: false }], ['karyawan', '👥', 'Karyawan', { mobile: false }],
   ['akun', '⚙️', 'Akun', { mobileLabel: 'Lainnya', mobileActive: ['menu', 'karyawan'] }],
+  ['riwayat', '🕘', 'Riwayat', { hidden: true }], // dibuka dari pemberitahuan transaksi offline
 ];
 const KASIR_NAV = [
   ['kasir', '🧾', 'Kasir'], ['riwayat', '🕘', 'Riwayat'], ['pengeluaran', '💸', 'Pengeluaran'],
@@ -116,23 +218,54 @@ const route = () => (location.hash.replace(/^#\/?/, '').split('?')[0] || '');
 const go = (r) => { if (route() === r) render(); else location.hash = '#/' + r; };
 window.addEventListener('hashchange', render);
 
-async function boot() {
+function applyMe(me) {
+  state.user = me.user;
+  state.today = me.today;
+  state.shopName = me.shopName;
+  state.timezone = me.timezone;
+  saveLS(STORE.user, me.user);
+  saveLS(STORE.meta, { shopName: me.shopName, today: me.today, timezone: me.timezone });
+}
+
+// tanggal hari ini menurut zona waktu toko (dipakai saat offline)
+function localToday() {
   try {
-    state.status = await api('/status');
-    state.shopName = state.status.shopName;
-    if (!state.status.needsSetup) {
-      try {
-        const me = await api('/me');
-        state.user = me.user;
-        state.today = me.today;
-        state.shopName = me.shopName;
-      } catch { /* not logged in */ }
-    }
-  } catch (e) {
-    $root.innerHTML = `<div class="auth-wrap"><div class="alert bad">Tidak bisa terhubung ke server: ${esc(e.message)}</div></div>`;
+    return new Intl.DateTimeFormat('en-CA', { timeZone: state.timezone || 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  } catch { return new Date().toISOString().slice(0, 10); }
+}
+
+async function boot() {
+  if (!configured()) {
+    $root.innerHTML = `<div class="auth-wrap"><div class="auth card stack"><h2>Aplikasi belum terhubung ke Supabase</h2>
+      <p class="muted">Buka file <code>konfigurasi.js</code> lalu isi alamat (Project URL) dan kunci <em>publishable</em> dari proyek Supabase Anda. Langkah lengkapnya ada di PANDUAN.md.</p></div></div>`;
     return;
   }
+  const meta = loadLS(STORE.meta, {});
+  Object.assign(state, { shopName: meta.shopName || state.shopName, timezone: meta.timezone });
+  try {
+    state.status = await rpc('status', {}, { auth: false });
+    state.shopName = state.status.shopName;
+    state.timezone = state.status.timezone;
+    if (!state.status.needsSetup && loadLS(STORE.token, null)) {
+      try { applyMe(await rpc('me')); } catch (e) { if (e instanceof OfflineError) throw e; }
+    }
+  } catch (e) {
+    const cached = loadLS(STORE.user, null);
+    if (e instanceof OfflineError && cached && loadLS(STORE.token, null)) {
+      // offline tapi pernah masuk di HP ini: kasir tetap bisa mencatat penjualan
+      state.status = { needsSetup: false };
+      state.user = cached;
+      state.today = localToday();
+      state.offline = true;
+    } else {
+      $root.innerHTML = `<div class="auth-wrap"><div class="auth card stack"><div class="alert bad">Tidak bisa terhubung ke Supabase: ${esc(e.message)}</div>
+        <p class="muted small">Periksa koneksi internet, lalu muat ulang halaman. Jika masih gagal, periksa isi konfigurasi.js.</p>
+        <button class="btn primary" onclick="location.reload()">Coba lagi</button></div></div>`;
+      return;
+    }
+  }
   render();
+  if (state.user) flushQueue();
 }
 
 function render() {
@@ -142,8 +275,8 @@ function render() {
   const nav = state.user.role === 'owner' ? OWNER_NAV : KASIR_NAV;
   let r = route();
   if (!nav.some(([k]) => k === r)) { r = nav[0][0]; history.replaceState(null, '', '#/' + r); }
-  const links = nav.map(([k, ico, label]) => `<a href="#/${k}" class="${k === r ? 'active' : ''}"><span class="ico">${ico}</span><span>${label}</span></a>`).join('');
-  const mobileLinks = nav.filter(([, , , o]) => !o || o.mobile !== false).map(([k, ico, label, o = {}]) => {
+  const links = nav.filter(([, , , o]) => !o?.hidden).map(([k, ico, label]) => `<a href="#/${k}" class="${k === r ? 'active' : ''}"><span class="ico">${ico}</span><span>${label}</span></a>`).join('');
+  const mobileLinks = nav.filter(([, , , o]) => !o || (o.mobile !== false && !o.hidden)).map(([k, ico, label, o = {}]) => {
     const active = k === r || (o.mobileActive || []).includes(r);
     return `<a href="#/${k}" class="${active ? 'active' : ''}"><span class="ico">${ico}</span><span>${o.mobileLabel || label}</span></a>`;
   }).join('');
@@ -165,8 +298,18 @@ function render() {
     </div>`;
   const view = document.getElementById('view');
   const pages = { dashboard: pageDashboard, kasir: pageKasir, riwayat: pageRiwayat, tutup: pageTutup, laporan: pageLaporan, transaksi: pageTransaksi, pengeluaran: pagePengeluaran, menu: pageMenu, karyawan: pageKaryawan, akun: pageAkun };
+  updateOfflineBar();
   // perbarui tanggal "hari ini" dari server (aplikasi bisa terbuka berhari-hari)
-  api('/me').then((me) => { state.today = me.today; return pages[r](view); }).catch(fail);
+  rpc('me').then((me) => { applyMe(me); state.offline = false; })
+    .catch((e) => {
+      if (!(e instanceof OfflineError)) throw e;
+      state.offline = true; state.today = localToday();
+    })
+    .then(() => { if (state.user) return pages[r](view); })
+    .catch((e) => {
+      if (e instanceof OfflineError) view.innerHTML = `<div class="empty card">📴 Halaman ini butuh internet. ${r === 'kasir' ? '' : 'Halaman <a href="#/kasir">Kasir</a> tetap bisa dipakai saat offline.'}</div>`;
+      fail(e);
+    });
 }
 
 // ---------- setup & login ----------
@@ -176,6 +319,8 @@ function renderSetup() {
       <div class="brand"><div class="brand-logo">🧋</div><div>Selamat datang!</div></div>
       <p class="muted small" style="margin:0">Siapkan aplikasi kasir untuk usaha Anda. Akun pertama adalah akun <strong>Pemilik</strong> yang bisa melihat semua laporan.</p>
       <form class="stack" id="f">
+        <label class="field">Kode pemasangan<input type="text" name="code" required maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="8 huruf/angka dari SQL Editor" style="text-transform:uppercase;letter-spacing:.1em"></label>
+        <div class="small muted" style="margin-top:-6px">Kode ini muncul di bagian <em>Results</em> setelah menjalankan <code>supabase.sql</code> di Supabase.</div>
         <label class="field">Nama usaha<input type="text" name="shopName" placeholder="mis. Es Teh Segar Jaya" required maxlength="60"></label>
         <label class="field">Nama Anda (pemilik)<input type="text" name="name" required maxlength="40"></label>
         <label class="field">PIN (4–6 angka)<input type="password" inputmode="numeric" name="pin" pattern="\\d{4,6}" required></label>
@@ -189,12 +334,10 @@ function renderSetup() {
     const f = new FormData(e.target);
     if (f.get('pin') !== f.get('pin2')) return toast('PIN tidak sama', true);
     try {
-      const r = await api('/setup', { method: 'POST', body: { shopName: f.get('shopName'), name: f.get('name'), pin: f.get('pin'), sampleMenu: !!f.get('sampleMenu') } });
+      const r = await rpc('setup', { p_code: f.get('code'), p_shop_name: f.get('shopName'), p_name: f.get('name'), p_pin: f.get('pin'), p_sample_menu: !!f.get('sampleMenu') }, { auth: false });
       state.status.needsSetup = false;
-      state.user = r.user;
-      state.shopName = f.get('shopName');
-      const me = await api('/me');
-      state.today = me.today;
+      saveLS(STORE.token, r.token);
+      applyMe(await rpc('me'));
       location.hash = '#/dashboard';
       render();
     } catch (err) { fail(err); }
@@ -203,7 +346,7 @@ function renderSetup() {
 
 async function renderLogin() {
   let users = [];
-  try { users = await api('/login-users'); } catch (e) { return fail(e); }
+  try { users = await rpc('login_users', {}, { auth: false }); } catch (e) { return fail(e); }
   $root.innerHTML = `
     <div class="auth-wrap"><div class="auth card stack" id="login">
       <div class="brand"><div class="brand-logo">🧋</div><div>${esc(state.shopName)}</div></div>
@@ -228,13 +371,14 @@ async function renderLogin() {
     const submit = async () => {
       if (pin.length < 4) return toast('PIN minimal 4 angka', true);
       try {
-        const r = await api('/login', { method: 'POST', body: { userId: u.id, pin } });
-        state.user = r.user;
-        const me = await api('/me');
-        state.today = me.today;
+        const r = await rpc('login', { p_user_id: u.id, p_pin: pin }, { auth: false });
+        if (!r.ok) throw new Error(r.error);
+        saveLS(STORE.token, r.token);
+        applyMe(await rpc('me'));
         state.cart.clear();
         location.hash = '#/' + (r.user.role === 'owner' ? 'dashboard' : 'kasir');
         render();
+        flushQueue();
       } catch (e) { pin = ''; paint(); fail(e); }
     };
     const press = (k) => {
@@ -259,7 +403,13 @@ async function renderLogin() {
 
 // ---------- KASIR (POS) ----------
 async function pageKasir(view) {
-  state.products = await api('/products');
+  try {
+    state.products = await rpc('products', { p_all: false });
+    saveLS(STORE.products, state.products);
+  } catch (e) {
+    if (!(e instanceof OfflineError)) throw e;
+    state.products = loadLS(STORE.products, []); // menu terakhir yang tersimpan di HP ini
+  }
   const cats = ['Semua', ...new Set(state.products.map((p) => p.category))];
   if (!cats.includes(state.category)) state.category = 'Semua';
 
@@ -275,9 +425,9 @@ async function pageKasir(view) {
     <button class="mobile-cartbar hidden" id="cartbar"></button>`;
 
   const shiftInfo = view.querySelector('#shiftInfo');
-  const refreshShift = () => api('/shift').then((s) => {
+  const refreshShift = () => rpc('shift').then((s) => {
     shiftInfo.textContent = `Hari ini: ${s.today.trx_count} transaksi · ${rp(s.today.total_sales)}`;
-  }).catch(() => {});
+  }).catch(() => { shiftInfo.textContent = state.offline ? '📴 Offline' : ''; });
   refreshShift();
 
   const catsEl = view.querySelector('#cats');
@@ -368,23 +518,50 @@ async function pageKasir(view) {
     const cashNum = Number(String(state.cash).replace(/\D/g, '')) || 0;
     if (state.payMethod === 'tunai' && cashNum && cashNum < t) return toast('Uang diterima kurang', true);
     btn.disabled = true;
-    try {
-      const trx = await api('/transactions', {
-        method: 'POST',
-        body: {
-          items: [...state.cart].map(([productId, qty]) => ({ productId, qty })),
-          paymentMethod: state.payMethod,
-          cashReceived: state.payMethod === 'tunai' ? (cashNum || t) : null,
-        },
-      });
+    const order = {
+      client_id: uuid(), client_time: new Date().toISOString(), user_id: state.user.id,
+      items: [...state.cart].map(([productId, qty]) => ({ productId, qty })),
+      payment_method: state.payMethod,
+      cash_received: state.payMethod === 'tunai' ? (cashNum || t) : null,
+    };
+    const done = (trx) => {
       state.cart.clear(); state.cash = ''; state.cartOpen = false; state.payMethod = 'tunai';
       document.querySelector('.backdrop')?.remove();
       drawProducts(); drawCart(); refreshShift();
       showReceipt(trx, true);
-    } catch (err) { fail(err); btn.disabled = false; }
+    };
+    try {
+      done(await rpc('create_transaction', {
+        p_items: order.items, p_payment_method: order.payment_method, p_cash_received: order.cash_received,
+        p_note: null, p_client_id: order.client_id, p_client_time: null,
+      }));
+      if (myQueue().length) flushQueue();
+    } catch (err) {
+      if (!(err instanceof OfflineError)) { fail(err); btn.disabled = false; return; }
+      // internet putus: simpan di HP, dikirim otomatis nanti
+      saveLS(STORE.queue, [...queue(), order]);
+      state.offline = true;
+      updateOfflineBar();
+      done(offlineTrx(order));
+    }
   }
   barEl.addEventListener('click', () => { state.cartOpen = true; drawCart(); });
   drawCats(); drawProducts(); drawCart();
+}
+
+// bentuk transaksi dari antrean offline agar bisa ditampilkan seperti transaksi biasa
+function offlineTrx(q) {
+  const byId = new Map(loadLS(STORE.products, []).map((p) => [p.id, p]));
+  const items = q.items.map((i) => { const p = byId.get(i.productId) || { name: 'Menu #' + i.productId, price: 0 }; return { name: p.name, price: p.price, qty: i.qty, subtotal: p.price * i.qty }; });
+  const total = items.reduce((s, i) => s + i.subtotal, 0);
+  const d = new Date(q.client_time);
+  let date = q.client_time.slice(0, 10); let time = q.client_time.slice(11, 19);
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: state.timezone || 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value]));
+    date = `${parts.year}-${parts.month}-${parts.day}`; time = `${parts.hour}:${parts.minute}:${parts.second}`;
+  } catch { /* pakai UTC */ }
+  return { id: q.client_id, offline: true, error: q.error, code: 'Belum terkirim', local_date: date, local_time: time, kasir: state.user?.name || '', items, total,
+    item_count: q.items.reduce((s, i) => s + i.qty, 0), payment_method: q.payment_method, cash_received: q.cash_received ?? total, status: 'paid' };
 }
 
 function receiptHtml(t) {
@@ -404,7 +581,7 @@ function receiptHtml(t) {
 
 function showReceipt(t, fresh = false) {
   const change = t.payment_method === 'tunai' ? t.cash_received - t.total : 0;
-  modal(`${fresh ? `<div class="alert ok" style="text-align:center;margin-bottom:12px">✔ Transaksi tersimpan${t.payment_method === 'tunai' ? `<div style="font-size:1.6rem;margin-top:4px">Kembalian ${rp(change)}</div>` : ''}</div>` : '<h2>Detail transaksi</h2>'}
+  modal(`${fresh ? `<div class="alert ok" style="text-align:center;margin-bottom:12px">✔ Transaksi tersimpan${t.offline ? ' di HP (offline) — akan dikirim otomatis saat internet kembali' : ''}${t.payment_method === 'tunai' ? `<div style="font-size:1.6rem;margin-top:4px">Kembalian ${rp(change)}</div>` : ''}</div>` : '<h2>Detail transaksi</h2>'}
     ${receiptHtml(t)}
     <div class="actions"><button class="btn" onclick="window.print()">Cetak</button><button class="btn primary" data-close>${fresh ? 'Transaksi baru' : 'Tutup'}</button></div>`);
 }
@@ -428,15 +605,23 @@ function bindTrxActions(el, list, reload) {
     const t = list.find((x) => x.id === Number(b.dataset.void));
     const reason = await promptModal({ title: `Batalkan ${t.code}?`, label: 'Alasan pembatalan (wajib, akan dilihat pemilik)', placeholder: 'mis. salah input menu', okText: 'Batalkan transaksi', danger: true });
     if (!reason) return;
-    try { await api(`/transactions/${t.id}/void`, { method: 'POST', body: { reason } }); toast('Transaksi dibatalkan'); reload(); } catch (e) { fail(e); }
+    try { await rpc('void_transaction', { p_id: t.id, p_reason: reason }); toast('Transaksi dibatalkan'); reload(); } catch (e) { fail(e); }
   }));
 }
 
 async function pageRiwayat(view) {
   const load = async () => {
-    const list = await api('/transactions');
-    const paid = list.filter((t) => t.status === 'paid');
+    const pending = myQueue().map(offlineTrx);
+    let list = [];
+    try { list = await rpc('transactions'); } catch (e) { if (!(e instanceof OfflineError) || !pending.length) throw e; }
+    const paid = [...pending, ...list].filter((t) => t.status === 'paid' && !t.error);
     view.innerHTML = `<div class="page-head"><h1>Riwayat hari ini</h1><span class="muted">${fmtDateDay(state.today)}</span></div>
+      ${pending.length ? `<div class="card stack" style="margin-bottom:16px"><h2>⏳ Belum terkirim (${pending.length})</h2>
+        <p class="small muted" style="margin:0">Tersimpan di HP ini saat offline. Akan dikirim otomatis begitu ada internet. Jangan hapus data browser / cache dulu.</p>
+        ${pending.map((t) => `<div class="trx"><div class="trx-head"><div><strong>${esc(t.local_time.slice(0, 5))}</strong> <span class="small muted">${fmtDate(t.local_date)}</span></div><strong class="num">${rp(t.total)}</strong></div>
+          <div class="small">${t.items.map((i) => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+          ${t.error ? `<div class="row small" style="justify-content:space-between"><span class="pill bad">Ditolak: ${esc(t.error)}</span><button class="btn sm danger" data-drop="${esc(t.id)}">Hapus</button></div>` : ''}</div>`).join('')}
+        <button class="btn" id="sync">Kirim sekarang</button></div>` : ''}
       <div class="grid grid-3" style="margin-bottom:16px">
         <div class="card stat"><div class="label">Transaksi</div><div class="value">${paid.length}</div></div>
         <div class="card stat"><div class="label">Total penjualan</div><div class="value">${rp(paid.reduce((s, t) => s + t.total, 0))}</div></div>
@@ -444,19 +629,37 @@ async function pageRiwayat(view) {
       </div>
       <div class="stack" id="list">${list.length ? list.map((t) => trxCard(t, { canVoid: !t.closing_id })).join('') : '<div class="empty card">Belum ada transaksi hari ini.</div>'}</div>`;
     bindTrxActions(view, list, load);
+    view.querySelector('#sync')?.addEventListener('click', async () => {
+      const n = await flushQueue();
+      if (!n) toast(navigator.onLine ? 'Belum ada yang terkirim' : 'Masih offline', true);
+      load().catch(fail);
+    });
+    view.querySelectorAll('[data-drop]').forEach((b) => b.addEventListener('click', async () => {
+      const ok = await promptModal({ title: 'Hapus transaksi yang ditolak?', label: 'Ketik HAPUS untuk konfirmasi', okText: 'Hapus', danger: true });
+      if ((ok || '').toUpperCase() !== 'HAPUS') return;
+      saveLS(STORE.queue, queue().filter((x) => x.client_id !== b.dataset.drop));
+      updateOfflineBar(); load().catch(fail);
+    }));
   };
   await load();
 }
 
 async function pageTutup(view) {
   const load = async () => {
-    const s = await api('/shift');
+    if (myQueue().length) await flushQueue();
+    const waiting = myQueue().length;
+    let s;
+    try { s = await rpc('shift'); } catch (e) {
+      if (!(e instanceof OfflineError)) throw e;
+      view.innerHTML = `<div class="page-head"><h1>Tutup Kasir</h1></div><div class="alert bad">📴 Tutup kasir butuh internet${waiting ? `. Masih ada ${waiting} transaksi tersimpan di HP yang akan dikirim lebih dulu` : ''}. Penjualan tetap bisa dicatat di halaman <a href="#/kasir">Kasir</a>.</div>`;
+      return;
+    }
     const o = s.open;
     view.innerHTML = `<div class="page-head"><h1>Tutup Kasir</h1><span class="muted">${fmtDateDay(state.today)}</span></div>
       <div class="grid grid-2">
         <div class="card stack">
           <h2>Belum disetor</h2>
-          ${o.trx_count || o.expense_count ? `
+          ${waiting ? `<div class="alert bad">Masih ada ${waiting} transaksi offline yang belum terkirim. Sambungkan internet dan buka <a href="#/riwayat">Riwayat</a> sebelum tutup kasir.</div>` : o.trx_count || o.expense_count ? `
             <table><tbody>
               <tr><td>Jumlah transaksi</td><td class="r">${o.trx_count}</td></tr>
               <tr><td>Item terjual</td><td class="r">${o.cups}</td></tr>
@@ -504,7 +707,7 @@ async function pageTutup(view) {
       e.preventDefault();
       const actualCash = Number(inp.value.replace(/\D/g, ''));
       try {
-        await api('/closings', { method: 'POST', body: { actualCash, note: f.querySelector('[name=note]').value } });
+        await rpc('close_shift', { p_actual_cash: actualCash, p_note: f.querySelector('[name=note]').value });
         toast('Laporan tutup kasir terkirim ke pemilik');
         load();
       } catch (err) { fail(err); }
@@ -587,7 +790,7 @@ function hbars(rows, { val = (r) => r.total, fmt = rp, sub = () => '', cls = '' 
 
 // ---------- OWNER: dashboard ----------
 async function pageDashboard(view) {
-  const s = await api('/reports/summary');
+  const s = await rpc('summary');
   const y = state.today.slice(0, 4); const m = Number(state.today.slice(5, 7));
   view.innerHTML = `
     <div class="page-head"><div><h1>Dashboard</h1><div class="muted small">${fmtDateDay(state.today)} ${y}</div></div>
@@ -656,15 +859,15 @@ async function pageLaporan(view) {
   reportRange.from = from; reportRange.to = to;
   const days = (Date.parse(to) - Date.parse(from)) / 864e5 + 1;
   const group = days > 62 ? 'month' : 'day';
-  const r = await api(`/reports/range?from=${from}&to=${to}&group=${group}`);
+  const r = await rpc('report', { p_from: from, p_to: to, p_group: group });
   const avgPerTrx = r.summary.trx_count ? r.summary.total / r.summary.trx_count : 0;
   const activeDays = r.series.filter((x) => x.total > 0).length;
   const best = r.series.reduce((a, b) => (b.total > (a?.total || 0) ? b : a), null);
   const label = group === 'month' ? fmtMonth : fmtDateDay;
   view.innerHTML = `
     <div class="page-head"><h1>Laporan Keuangan</h1>
-      <div class="row"><a class="btn" href="/api/reports/export.csv?from=${from}&to=${to}">⬇ Penjualan (CSV)</a>
-      <a class="btn" href="/api/expenses/export.csv?from=${from}&to=${to}">⬇ Pengeluaran (CSV)</a></div></div>
+      <div class="row"><button class="btn" data-csv-sales data-from="${from}" data-to="${to}">⬇ Penjualan (CSV)</button>
+      <button class="btn" data-csv-exp data-from="${from}" data-to="${to}">⬇ Pengeluaran (CSV)</button></div></div>
     <div class="card stack" style="margin-bottom:12px">
       <div class="chips">${PRESETS.map(([k, v]) => `<button class="chip ${reportRange.preset === k ? 'active' : ''}" data-p="${k}">${v}</button>`).join('')}</div>
       <form class="row" id="custom">
@@ -700,6 +903,8 @@ async function pageLaporan(view) {
     </div>
     <div class="card" style="margin-top:12px"><h2>Jam ramai</h2>${hbars(r.hours.map((h) => ({ ...h, name: `${String(h.hour).padStart(2, '0')}.00–${String(h.hour + 1).padStart(2, '0')}.00` })), { sub: (h) => `${h.trx_count} trx` })}</div>`;
 
+  bindCsv(view, '[data-csv-sales]', exportSales);
+  bindCsv(view, '[data-csv-exp]', exportExpenses);
   barChart(view.querySelector('#chart'), r.series, {
     labelOf: (x) => group === 'month' ? BULAN[Number(x.key.slice(5, 7)) - 1] : String(Number(x.key.slice(8, 10))),
     tipOf: (x) => tipHtml(label(x.key), x),
@@ -723,9 +928,9 @@ const trxFilter = { from: null, to: null, userId: '', status: '' };
 async function pageTransaksi(view) {
   trxFilter.from ||= state.today; trxFilter.to ||= state.today;
   const [users, list, closings] = await Promise.all([
-    api('/users'),
-    api(`/transactions?from=${trxFilter.from}&to=${trxFilter.to}&userId=${trxFilter.userId}&status=${trxFilter.status}`),
-    api(`/closings?from=${trxFilter.from}&to=${trxFilter.to}`),
+    rpc('users'),
+    rpc('transactions', { p_from: trxFilter.from, p_to: trxFilter.to, p_user_id: trxFilter.userId ? Number(trxFilter.userId) : null, p_status: trxFilter.status || null }),
+    rpc('closings', { p_from: trxFilter.from, p_to: trxFilter.to }),
   ]);
   const paid = list.filter((t) => t.status === 'paid');
   view.innerHTML = `
@@ -774,8 +979,8 @@ async function pagePengeluaran(view) {
   const owner = state.user.role === 'owner';
   if (owner) { expFilter.from ||= `${state.today.slice(0, 7)}-01`; expFilter.to ||= state.today; }
   const [list, cats] = await Promise.all([
-    api(owner ? `/expenses?from=${expFilter.from}&to=${expFilter.to}` : '/expenses'),
-    api('/expense-categories'),
+    rpc('expenses', owner ? { p_from: expFilter.from, p_to: expFilter.to } : {}),
+    rpc('expense_categories'),
   ]);
   const active = list.filter((e) => e.status === 'active');
   const sum = (arr) => arr.reduce((s, e) => s + e.amount, 0);
@@ -785,7 +990,7 @@ async function pagePengeluaran(view) {
 
   view.innerHTML = `
     <div class="page-head"><h1>Pengeluaran</h1>
-      ${owner ? `<a class="btn" href="/api/expenses/export.csv?from=${expFilter.from}&to=${expFilter.to}">⬇ Unduh (CSV)</a>` : `<span class="muted">${fmtDateDay(state.today)}</span>`}</div>
+      ${owner ? `<button class="btn" data-csv-exp data-from="${expFilter.from}" data-to="${expFilter.to}">⬇ Unduh (CSV)</button>` : `<span class="muted">${fmtDateDay(state.today)}</span>`}</div>
     <div class="grid grid-2">
       <form class="card stack" id="f">
         <h2>Catat pengeluaran</h2>
@@ -826,6 +1031,7 @@ async function pagePengeluaran(view) {
         : `<tr><td colspan="${owner ? 5 : 4}" class="empty">Belum ada pengeluaran.</td></tr>`}
       </tbody></table></div></div>`;
 
+  bindCsv(view, '[data-csv-exp]', exportExpenses);
   const f = view.querySelector('#f');
   const amount = f.querySelector('[name=amount]');
   amount.addEventListener('input', () => {
@@ -852,7 +1058,7 @@ async function pagePengeluaran(view) {
     const btn = f.querySelector('button.primary');
     btn.disabled = true;
     try {
-      await api('/expenses', { method: 'POST', body });
+      await rpc('add_expense', { p_category: body.category, p_description: body.description, p_amount: body.amount, p_source: body.source || 'laci', p_date: body.date || null });
       toast(`Pengeluaran ${rp(body.amount)} tersimpan`);
       pagePengeluaran(view).catch(fail);
     } catch (err) { fail(err); btn.disabled = false; }
@@ -870,7 +1076,7 @@ async function pagePengeluaran(view) {
       <p class="small muted">Catatan tetap terlihat oleh pemilik sebagai "dihapus".</p>
       <div class="actions"><button class="btn" data-close>Batal</button><button class="btn danger" id="yes">Hapus</button></div>`, (m, close) => {
       m.querySelector('#yes').addEventListener('click', async () => {
-        try { await api(`/expenses/${item.id}/delete`, { method: 'POST' }); close(); toast('Pengeluaran dihapus'); pagePengeluaran(view).catch(fail); } catch (err) { fail(err); }
+        try { await rpc('delete_expense', { p_id: item.id }); close(); toast('Pengeluaran dihapus'); pagePengeluaran(view).catch(fail); } catch (err) { fail(err); }
       });
     });
   }));
@@ -878,7 +1084,7 @@ async function pagePengeluaran(view) {
 
 // ---------- OWNER: menu ----------
 async function pageMenu(view) {
-  const list = await api('/products?all=1');
+  const list = await rpc('products', { p_all: true });
   const cats = [...new Set(list.map((p) => p.category))];
   view.innerHTML = `
     <div class="page-head"><h1>Menu & Harga</h1><button class="btn primary" id="add">+ Tambah menu</button></div>
@@ -903,7 +1109,7 @@ async function pageMenu(view) {
       const f = new FormData(e.target);
       const body = { name: f.get('name'), category: f.get('category'), price: Number(f.get('price')), active: p.id ? !!f.get('active') : true };
       try {
-        await api(p.id ? `/products/${p.id}` : '/products', { method: p.id ? 'PUT' : 'POST', body });
+        await rpc('save_product', { p_id: p.id || null, p_name: body.name, p_category: body.category, p_price: body.price, p_active: body.active });
         close(); toast('Menu disimpan'); pageMenu(view).catch(fail);
       } catch (err) { fail(err); }
     });
@@ -914,7 +1120,7 @@ async function pageMenu(view) {
 
 // ---------- OWNER: karyawan ----------
 async function pageKaryawan(view) {
-  const list = await api('/users');
+  const list = await rpc('users');
   view.innerHTML = `
     <div class="page-head"><h1>Karyawan</h1><button class="btn primary" id="add">+ Tambah karyawan</button></div>
     <div class="card"><div class="table-wrap"><table>
@@ -940,7 +1146,7 @@ async function pageKaryawan(view) {
       if (!u) body.role = f.get('role');
       else if (u.id !== state.user.id) body.active = !!f.get('active');
       try {
-        await api(u ? `/users/${u.id}` : '/users', { method: u ? 'PUT' : 'POST', body });
+        await rpc('save_user', { p_id: u ? u.id : null, p_name: body.name, p_role: body.role || 'kasir', p_pin: body.pin || null, p_active: body.active ?? null });
         close(); toast('Data karyawan disimpan'); pageKaryawan(view).catch(fail);
       } catch (err) { fail(err); }
     });
@@ -950,6 +1156,7 @@ async function pageKaryawan(view) {
 }
 
 // ---------- akun ----------
+const TIMEZONES = [['Asia/Jakarta', 'WIB — Jawa, Sumatra, Kalimantan Barat & Tengah'], ['Asia/Makassar', 'WITA — Bali, NTB, NTT, Sulawesi, Kalimantan Selatan & Timur'], ['Asia/Jayapura', 'WIT — Maluku, Papua']];
 function pageAkun(view) {
   const owner = state.user.role === 'owner';
   view.innerHTML = `
@@ -965,21 +1172,34 @@ function pageAkun(view) {
         <button class="btn primary">Simpan PIN</button></form>
       ${owner ? `<form class="card stack" id="shop"><h2>Pengaturan usaha</h2>
         <label class="field">Nama usaha<input type="text" name="shopName" required maxlength="60" value="${esc(state.shopName)}"></label>
+        <label class="field">Zona waktu toko (menentukan pergantian hari di laporan)
+          <select name="timezone">${TIMEZONES.map(([v, l]) => `<option value="${v}" ${v === (state.timezone || 'Asia/Jakarta') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <button class="btn primary">Simpan</button></form>` : ''}
     </div>`;
   view.querySelector('#logout').addEventListener('click', async () => {
-    try { await api('/logout', { method: 'POST' }); } catch { /* ignore */ }
+    const waiting = myQueue().length;
+    if (waiting) {
+      const ok = await promptModal({ title: `${waiting} transaksi belum terkirim`, label: 'Transaksi ini tetap tersimpan di HP dan akan dikirim saat Anda masuk lagi. Ketik KELUAR untuk lanjut.', okText: 'Keluar', danger: true });
+      if ((ok || '').toUpperCase() !== 'KELUAR') return;
+    }
+    try { await rpc('logout'); } catch { /* tetap keluar walau offline */ }
+    saveLS(STORE.token, null); saveLS(STORE.user, null);
     state.user = null; state.cart.clear(); location.hash = ''; render();
   });
   view.querySelector('#pin').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    try { await api('/me/pin', { method: 'PUT', body: { oldPin: f.get('oldPin'), newPin: f.get('newPin') } }); e.target.reset(); toast('PIN diganti'); } catch (err) { fail(err); }
+    try { await rpc('change_pin', { p_old_pin: f.get('oldPin'), p_new_pin: f.get('newPin') }); e.target.reset(); toast('PIN diganti'); } catch (err) { fail(err); }
   });
   view.querySelector('#shop')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { const r = await api('/settings', { method: 'PUT', body: { shopName: new FormData(e.target).get('shopName') } }); state.shopName = r.shopName; toast('Disimpan'); render(); } catch (err) { fail(err); }
+    const f = new FormData(e.target);
+    try {
+      const r = await rpc('save_settings', { p_shop_name: f.get('shopName'), p_timezone: f.get('timezone') });
+      state.shopName = r.shopName; state.timezone = r.timezone; toast('Disimpan'); render();
+    } catch (err) { fail(err); }
   });
 }
 
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();

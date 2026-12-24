@@ -1,120 +1,129 @@
 # Panduan Memasang Aplikasi Kasir Es Teh
 
-Aplikasi ini dibuka lewat **browser** (Chrome, Safari, dll.), jadi bisa dipakai di HP, tablet, laptop, maupun komputer.
-Ada satu **"server"** (komputer yang menjalankan aplikasi dan menyimpan data), lalu semua HP/laptop cukup membuka alamatnya.
+Sekarang aplikasi ini bekerja **seperti Jurnal Quran**:
 
-Pilih salah satu cara:
+- **Tampilan** aplikasi ditaruh di internet (GitHub Pages, gratis).
+- **Data** (penjualan, pengeluaran, karyawan) disimpan di **Supabase** (gratis).
+- **Tidak perlu laptop menyala / localhost.** Cukup buka alamat aplikasinya dari HP atau laptop mana saja.
 
-| | **Cara A: di laptop/PC warung** | **Cara B: online (internet)** |
-|---|---|---|
-| Biaya | Gratis | Langganan hosting (Railway: ±US$5/bulan) |
-| HP karyawan | Harus tersambung ke **WiFi/hotspot yang sama** dengan laptop | Cukup ada internet (kuota/WiFi apa saja) |
-| Pemilik melihat laporan dari rumah | ❌ Tidak bisa (hanya saat di warung) | ✅ Bisa dari mana saja |
-| Laptop harus menyala | ✅ Selama jam jualan | ❌ Tidak perlu |
-| Tingkat kesulitan | Mudah | Sedang (sekali saja di awal) |
-
-> **Saran:** karena tujuan utamanya agar Anda bisa memantau pemasukan tanpa menunggu laporan karyawan,
-> **Cara B** paling cocok. Cara A bagus untuk mencoba dulu secara gratis.
+Ada 4 langkah, semuanya cukup dilakukan **sekali**. Kerjakan dari laptop/komputer supaya lebih mudah (HP juga bisa).
 
 ---
 
-## Cara A: Dijalankan di laptop/PC warung (Windows)
+## Langkah 1 — Siapkan basis data di Supabase
 
-### Langkah 1 — Pasang Node.js (sekali saja)
-1. Buka **https://nodejs.org** di laptop.
-2. Klik tombol unduh versi **LTS**.
-3. Buka file yang terunduh, lalu klik **Next** terus sampai **Finish** (pengaturan bawaan sudah benar).
+Aplikasi ini **sudah diatur memakai proyek Supabase yang sama dengan Jurnal Quran**, jadi Anda tidak perlu membuat proyek baru.
+Data kasir disimpan di tempat terpisah (namanya `kasir`), sehingga **tidak bercampur dan tidak mengganggu** data jurnal.
 
-### Langkah 2 — Unduh aplikasinya (sekali saja)
-1. Buka **https://github.com/nailasyifa58/report-sales-es-teh** dan login ke akun GitHub Anda (repositori ini privat).
-2. Klik tombol hijau **`<> Code`** → **Download ZIP**.
-3. Buka folder *Downloads*, klik kanan file ZIP → **Extract All…** → **Extract**.
-4. Pindahkan folder hasil ekstrak ke tempat yang mudah diingat, misalnya `Documents\kasir-es-teh`.
+1. Buka **https://supabase.com/dashboard** lalu masuk (akun yang sama dengan Jurnal Quran).
+2. Klik proyek Jurnal Quran Anda.
+3. Di menu kiri, klik **SQL Editor** (ikon `>_`).
+4. Klik **New query** (atau tombol **+**).
+5. Buka file **`supabase.sql`** dari repositori ini (di GitHub: klik file `supabase.sql` → tombol **Copy raw file** 📋).
+6. **Tempel semuanya** ke kotak SQL Editor, lalu klik **Run** (atau tekan Ctrl+Enter).
+   - Jika muncul peringatan *"potentially destructive operation"*, klik **Run this query**. Itu muncul karena ada perintah pengaman `drop function`/`revoke`. Data Jurnal Quran tidak disentuh.
+7. Di bagian bawah (**Results**) akan muncul tulisan seperti:
 
-### Langkah 3 — Jalankan aplikasi
-1. Di dalam folder tadi, **klik dua kali `MULAI-WINDOWS.bat`**.
-2. Jika muncul layar biru *"Windows protected your PC"*: klik **More info** → **Run anyway**.
-   (Muncul karena file ini dibuat sendiri, bukan dari toko aplikasi.)
-3. Jika muncul peringatan **Windows Firewall**: centang **Private networks** → klik **Allow access**.
-   *Ini penting supaya HP karyawan bisa membuka aplikasinya.*
-4. Pertama kali, tunggu ±1 menit (aplikasi menyiapkan diri). Browser akan terbuka otomatis.
-5. **Jangan tutup jendela hitam** selama aplikasi dipakai. Boleh di-*minimize*.
-
-### Langkah 4 — Siapkan usaha Anda (sekali saja)
-1. Di browser, isi **nama usaha**, **nama Anda**, dan **PIN** (4–6 angka). Centang "contoh menu" jika ingin mencoba.
-2. Buka menu **Menu** → sesuaikan nama varian dan harga es teh Anda.
-3. Buka menu **Karyawan** → **+ Tambah karyawan** → isi nama dan PIN untuk setiap karyawan.
-4. 💡 **Buat satu akun pemilik cadangan** (peran: Pemilik), misalnya untuk pasangan/keluarga, supaya tetap bisa masuk bila PIN Anda lupa.
-
-### Langkah 5 — Buka di HP karyawan
-1. Sambungkan HP ke **WiFi yang sama** dengan laptop.
-   - Tidak ada WiFi di warung? Nyalakan **hotspot** dari salah satu HP, lalu sambungkan laptop **dan** HP lain ke hotspot itu.
-2. Lihat jendela hitam di laptop, cari baris:
    ```
-   Di HP (WiFi yang sama): http://192.168.1.10:3000
+   Selesai. KODE PEMASANGAN Anda: 3FA9C1D2
    ```
-   (angkanya akan berbeda di tempat Anda)
-3. Di HP, buka **Chrome**, ketik alamat tersebut **persis** (termasuk `http://` dan `:3000`).
-4. Jadikan seperti aplikasi:
-   - **Android (Chrome):** ketuk **⋮** (kanan atas) → **Tambahkan ke layar utama**.
-   - **iPhone (Safari):** ketuk tombol **Bagikan** (kotak dengan panah) → **Tambahkan ke Layar Utama**.
-5. Sekarang ada ikon **Es Teh** di layar HP. Karyawan cukup ketuk ikon itu, pilih namanya, masukkan PIN.
 
-### Setiap hari
-1. Nyalakan laptop → klik dua kali **`MULAI-WINDOWS.bat`**.
-2. Karyawan membuka ikon Es Teh di HP.
-3. Atur laptop **agar tidak tidur (sleep)** selama jam jualan:
-   *Settings → System → Power → Screen and sleep → "When plugged in, put my device to sleep after" → **Never***.
-4. Selesai jualan: karyawan melakukan **Tutup Kasir**, lalu jendela hitam boleh ditutup.
+   ✍️ **Catat kode 8 huruf/angka itu.** Kode ini dibutuhkan sekali saja di Langkah 3, supaya hanya Anda yang bisa menjadi pemilik aplikasi.
 
-### Mencadangkan data (penting!)
-Semua data ada di folder **`data`** di dalam folder aplikasi.
-Seminggu sekali, **salin folder `data`** ke flashdisk atau Google Drive.
-Kalau laptop rusak, cukup ulangi Langkah 1–2 di laptop baru dan kembalikan folder `data`.
+> Kalau suatu saat aplikasi diperbarui, cukup ulangi langkah 3–6. Data lama tetap aman.
+
+<details>
+<summary>Ingin proyek Supabase tersendiri? (tidak wajib)</summary>
+
+1. Di dashboard Supabase klik **New project**, beri nama mis. `kasir-esteh`, buat kata sandi database, pilih region **Southeast Asia (Singapore)**.
+2. Setelah proyek jadi, jalankan `supabase.sql` seperti di atas.
+3. Buka **Project Settings → Data API**: salin **Project URL**. Lalu **Project Settings → API Keys**: salin kunci **Publishable** (`sb_publishable_...`).
+4. Di GitHub, buka file `konfigurasi.js` → ikon pensil ✏️ → ganti nilai `url` dan `key` → **Commit changes**.
+5. **Jangan** pernah memakai kunci *secret* / *service_role* di file itu.
+
+Catatan: paket gratis Supabase maksimal 2 proyek aktif, dan proyek yang tidak dipakai 7 hari akan dijeda (bisa diaktifkan lagi). Memakai proyek yang sama dengan Jurnal Quran membuat keduanya tetap aktif.
+</details>
 
 ---
 
-## Cara B: Online, bisa dipantau dari mana saja (Railway)
+## Langkah 2 — Taruh aplikasi di internet (GitHub Pages)
 
-Railway adalah layanan hosting yang bisa langsung mengambil aplikasi dari GitHub Anda.
-Paket **Hobby** sekitar **US$5/bulan** (sudah termasuk jatah pemakaian US$5); aplikasi sekecil ini biasanya cukup dengan paket itu.
-Cek harga terbaru di https://railway.com/pricing.
+Repositori `report-sales-es-teh` saat ini **privat**. GitHub Pages gratis hanya untuk repositori **publik**. Pilih salah satu:
 
-### Langkah 1 — Daftar
-1. Buka **https://railway.com** → **Login** → pilih **Login with GitHub** (pakai akun GitHub yang sama).
-2. Pilih paket **Hobby** dan masukkan metode pembayaran bila diminta.
+### Pilihan A (disarankan): jadikan repositori publik
 
-### Langkah 2 — Pasang aplikasi dari GitHub
-1. Klik **New Project** → **Deploy from GitHub repo**.
-2. Jika diminta, beri izin Railway mengakses repositori **report-sales-es-teh**.
-3. Pilih **report-sales-es-teh**. Railway akan memasang aplikasi (tunggu sampai statusnya hijau / *Active*).
+**Apakah aman?** Ya. Yang terlihat publik hanya *kode tampilan* aplikasi, sama seperti Jurnal Quran.
+Data penjualan **tidak ada di GitHub**; data ada di Supabase dan hanya bisa dibuka dengan PIN.
 
-### Langkah 3 — Tambahkan penyimpanan permanen (WAJIB, sebelum dipakai)
-Tanpa langkah ini, **data penjualan bisa hilang** setiap kali aplikasi diperbarui.
-1. Di halaman proyek, klik kanan area kosong (atau tombol **+ Create / New**) → pilih **Volume**.
-2. Pilih service aplikasi Anda (report-sales-es-teh).
-3. Isi **Mount path** dengan:
-   ```
-   /data
-   ```
-4. Simpan. Aplikasi akan dipasang ulang otomatis.
+1. Buka **https://github.com/nailasyifa58/report-sales-es-teh** → **Settings** (⚙️ di atas).
+2. Gulir paling bawah ke **Danger Zone** → **Change repository visibility** → **Change to public** → konfirmasi.
+3. Masih di **Settings**, klik **Pages** di menu kiri.
+4. Pada **Build and deployment → Source** pilih **Deploy from a branch**.
+5. Pada **Branch** pilih **`claude/beverage-sales-reporting-app-ist7i9`** dan folder **`/ (root)`** → **Save**.
+6. Tunggu 1–2 menit, lalu muat ulang halaman Pages. Akan muncul alamat seperti:
 
-### Langkah 4 — Buat alamat web
-1. Klik kotak service aplikasi → tab **Settings** → bagian **Networking** → **Generate Domain**.
-2. Anda mendapat alamat seperti `https://report-sales-es-teh-production.up.railway.app`.
-   Catat alamat ini. Inilah alamat aplikasi Anda.
+   **`https://nailasyifa58.github.io/report-sales-es-teh/`**
 
-### Langkah 5 — Siapkan dan buka di HP
-1. Buka alamat tadi di HP atau laptop → isi nama usaha, nama Anda, dan PIN (sama seperti Cara A, Langkah 4).
-2. Tambahkan karyawan dan sesuaikan menu.
-3. Di setiap HP karyawan **dan HP Anda**, buka alamat tersebut lalu **Tambahkan ke layar utama** (lihat Cara A, Langkah 5 nomor 4).
+   Itulah alamat aplikasi kasir Anda. 🎉
 
-### Catatan Cara B
-- **Zona waktu:** aplikasi memakai WIB. Jika warung Anda di WITA/WIT: klik service → **Variables** → **New Variable** →
-  nama `APP_TIMEZONE`, nilai `Asia/Makassar` (WITA) atau `Asia/Jayapura` (WIT).
-- **Pembaruan otomatis:** setiap kali kode di GitHub diperbarui, Railway memasang versi barunya sendiri. Data tetap aman di Volume.
-- **Cadangan:** dari menu **Laporan**, unduh CSV penjualan & pengeluaran setiap bulan dan simpan di Google Drive.
-- **Jangan bagikan** alamat aplikasi ke sembarang orang. Walau tetap butuh PIN untuk masuk, nama-nama karyawan tampil di halaman login.
+### Pilihan B: tetap privat, pakai Netlify (gratis)
+
+1. Di GitHub, klik **`<> Code` → Download ZIP**, lalu ekstrak (klik kanan → *Extract All*).
+2. Buka **https://app.netlify.com/drop** dan daftar/masuk (bisa pakai akun GitHub).
+3. Seret (drag) **folder hasil ekstrak** ke kotak di halaman itu.
+4. Netlify memberi alamat seperti `https://nama-acak.netlify.app`. Ganti nama di **Site configuration → Change site name** bila perlu.
+
+   Kekurangannya: setiap kali aplikasi diperbarui, Anda harus mengunggah ulang foldernya.
+
+---
+
+## Langkah 3 — Buka aplikasi & siapkan akun pemilik
+
+1. Buka alamat aplikasi dari Langkah 2.
+2. Isi formulir **Selamat datang**:
+   - **Kode pemasangan**: kode dari Langkah 1.
+   - **Nama usaha**, **nama Anda**, dan **PIN** (disarankan **6 angka** dan jangan mudah ditebak, karena aplikasi ini bisa dibuka dari internet).
+   - Biarkan centang **contoh menu** jika ingin langsung mencoba (bisa diubah nanti).
+3. Klik **Mulai**. Anda masuk ke **Dashboard** pemilik.
+4. Buka **Akun** (di HP: **Lainnya**) → **Pengaturan usaha** → pilih **zona waktu** toko (WIB/WITA/WIT) → **Simpan**.
+5. Buka **Menu** → ubah nama varian & harga sesuai menu Anda.
+6. Buka **Karyawan** → **+ Tambah karyawan** → isi nama dan PIN untuk setiap karyawan.
+
+---
+
+## Langkah 4 — Pasang di HP karyawan & HP Anda
+
+Kirim alamat aplikasi ke karyawan (mis. lewat WhatsApp), lalu di HP masing-masing:
+
+**Android (Chrome):** buka alamatnya → ketuk menu **⋮** → **Tambahkan ke layar utama** / **Instal aplikasi**.
+**iPhone (Safari):** buka alamatnya → ketuk **Bagikan** (kotak dengan panah ↑) → **Tambah ke Layar Utama**.
+
+Sekarang ada ikon 🧋 di layar HP yang terbuka seperti aplikasi biasa.
+
+---
+
+## Cara pakai sehari-hari
+
+**Karyawan:**
+1. Buka aplikasi → pilih nama → masukkan PIN.
+2. Setiap ada pembeli: ketuk menu → pilih **Tunai/QRIS/Transfer** → **Bayar & Simpan**.
+3. Belanja pakai uang laci (es batu, gas, dll.)? Catat di **Pengeluaran**.
+4. Selesai jaga: buka **Tutup Kasir** → hitung uang di laci → kirim.
+
+**Anda (pemilik):** buka **Dashboard** kapan saja untuk melihat pemasukan hari ini, bulan ini, tahun ini, dan laba. Detail ada di **Laporan** (bisa diunduh ke Excel/CSV).
+
+### Kalau internet putus
+- Halaman **Kasir** tetap bisa dipakai. Penjualan disimpan di HP dan muncul tulisan *"Sedang offline · ... transaksi menunggu dikirim"*.
+- Begitu internet kembali, transaksi **terkirim otomatis** (tidak akan tercatat dua kali).
+- **Tutup Kasir** baru bisa dilakukan setelah semua transaksi offline terkirim.
+- Jangan menghapus data browser / *cache* di HP kasir saat masih ada transaksi yang belum terkirim.
+- Supaya bisa offline, aplikasi harus **pernah dibuka dengan internet** dulu di HP tersebut.
+
+---
+
+## Cadangan data (backup)
+
+Data aman di Supabase. Sebagai cadangan tambahan, sebulan sekali buka **Laporan** → pilih **Bulan lalu** → klik **⬇ Penjualan (CSV)** dan **⬇ Pengeluaran (CSV)**. File bisa dibuka dengan Excel / Google Sheets.
 
 ---
 
@@ -122,11 +131,19 @@ Tanpa langkah ini, **data penjualan bisa hilang** setiap kali aplikasi diperbaru
 
 | Masalah | Solusi |
 |---|---|
-| Jendela hitam bilang *"Node.js belum terpasang"* | Ulangi Cara A Langkah 1, lalu **restart laptop**. |
-| Jendela hitam bilang *"Port 3000 sudah dipakai"* | Aplikasi sudah berjalan di jendela lain. Langsung buka `http://localhost:3000`. |
-| HP tidak bisa membuka alamat (Cara A) | Pastikan HP dan laptop di **WiFi/hotspot yang sama**; ketik alamat lengkap dengan `http://` dan `:3000`; jika dulu peringatan Firewall ditolak, buka *Windows Security → Firewall → Allow an app through firewall* → centang **Node.js** untuk *Private*. |
-| Alamat di HP tiba-tiba tidak bisa dibuka lagi (Cara A) | Alamat (angka 192.168…) bisa berubah setelah router/hotspot dinyalakan ulang. Lihat alamat baru di jendela hitam, lalu buat ulang ikon di layar HP. |
-| Karyawan salah PIN berkali-kali | Setelah 5 kali salah, login dikunci 1 menit. Tunggu lalu coba lagi. |
-| Karyawan lupa PIN | Pemilik buka **Karyawan** → **Ubah / Reset PIN**. |
-| Karyawan sudah keluar kerja | **Karyawan** → **Ubah** → hilangkan centang **Akun aktif**. Riwayat penjualannya tetap tersimpan. |
-| Harga menu naik | **Menu** → **Ubah** → ganti harga. Transaksi lama tetap memakai harga lama. |
+| Muncul *"Aplikasi belum terhubung ke Supabase"* | Isi `konfigurasi.js` (lihat bagian *proyek tersendiri* di Langkah 1). |
+| Muncul *"Tidak bisa terhubung ke Supabase"* | Periksa internet. Jika internet normal, buka dashboard Supabase: proyek mungkin sedang **Paused** → klik **Restore project**. |
+| *"Could not find the function public.kasir_..."* | `supabase.sql` belum dijalankan (atau belum lengkap). Ulangi Langkah 1. |
+| *"Kode pemasangan salah"* | Jalankan ulang `supabase.sql` dan pakai kode yang baru muncul. |
+| Lupa kode pemasangan | Jalankan ulang `supabase.sql`; kodenya muncul lagi selama aplikasi belum disiapkan. |
+| Karyawan lupa PIN | Pemilik: **Karyawan** → **Ubah / Reset PIN**. |
+| Pemilik lupa PIN | Di Supabase **SQL Editor** jalankan: `update kasir.users set pin_hash = extensions.crypt('654321', extensions.gen_salt('bf', 8)) where role = 'owner'; delete from kasir.login_fail;` lalu masuk dengan PIN `654321` dan segera ganti PIN di **Akun**. |
+| PIN *"Terlalu banyak PIN salah"* | Tunggu sesuai waktu yang tertulis. Setiap 5 kali salah, waktu tunggu jadi 2× lebih lama. |
+| Tampilan belum berubah setelah pembaruan | Tutup aplikasi lalu buka lagi (dengan internet). |
+| Jam/tanggal transaksi selisih | Atur zona waktu di **Akun → Pengaturan usaha**. |
+
+---
+
+### Catatan untuk versi lama (laptop/localhost)
+
+Versi sebelumnya (Node.js + `MULAI-WINDOWS.bat`) sudah diganti. Data dari versi lama **tidak ikut pindah otomatis**. Jika sempat dipakai dan datanya penting, unduh dulu CSV-nya dari versi lama sebagai arsip.
