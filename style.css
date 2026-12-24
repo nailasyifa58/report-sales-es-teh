@@ -289,3 +289,16 @@ tr.void td { color: var(--text-2); text-decoration: line-through; }
   background: var(--text); color: var(--surface); text-align: center; text-decoration: none;
 }
 @media print { .offlinebar { display: none !important; } }
+/* laporan laba rugi & arus kas */
+.statement td { padding: 6px 4px; }
+.statement tr.h td { font-weight: 700; padding-top: 12px; color: var(--text-2); }
+.statement tr.sub td:first-child { padding-left: 18px; color: var(--text-2); }
+.statement tr.total td { font-weight: 600; border-top: 1px solid var(--border); }
+.statement tr.grand td { font-weight: 800; font-size: 1.05rem; border-top: 2px solid var(--text); }
+.recipe-row { display: grid; grid-template-columns: minmax(0, 1fr) 76px 36px 70px auto; gap: 6px; align-items: center; }
+.recipe-row [data-cost] { text-align: right; }
+@media (max-width: 480px) {
+  /* di HP: nama bahan di baris sendiri, takaran & biaya di bawahnya */
+  .recipe-row { grid-template-columns: minmax(0, 1fr) 36px 70px auto; padding-bottom: 8px; border-bottom: 1px dashed var(--border); }
+  .recipe-row select { grid-column: 1 / -1; }
+}

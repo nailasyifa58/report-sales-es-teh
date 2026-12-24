@@ -127,6 +127,47 @@ create table if not exists kasir.expenses (
 create index if not exists exp_date on kasir.expenses (local_date);
 create index if not exists exp_open on kasir.expenses (user_id, closing_id);
 
+-- ---------- HPP (harga pokok penjualan)
+-- bahan baku dengan harga beli per kemasan, mis. gula Rp18.000 untuk 1000 gram
+create table if not exists kasir.ingredients (
+  id bigint generated always as identity primary key,
+  name text not null,
+  unit text not null check (unit in ('gram', 'ml', 'pcs')),
+  pack_price int not null check (pack_price >= 0),
+  pack_qty numeric(14, 3) not null check (pack_qty > 0),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+-- takaran bahan per 1 menu
+create table if not exists kasir.recipes (
+  product_id bigint not null references kasir.products (id) on delete cascade,
+  ingredient_id bigint not null references kasir.ingredients (id),
+  qty numeric(14, 3) not null check (qty > 0),
+  primary key (product_id, ingredient_id)
+);
+alter table kasir.products add column if not exists hpp_manual int check (hpp_manual >= 0); -- HPP diketik langsung (tanpa resep)
+alter table kasir.items add column if not exists cost int; -- HPP per item saat terjual (null = belum diketahui)
+
+-- jenis catatan kas: bahan/operasional/aset/prive = uang keluar, modal/pendapatan_lain = uang masuk
+alter table kasir.expenses add column if not exists kind text;
+create or replace function kasir.guess_kind(p_category text) returns text
+language sql immutable set search_path = '' as $$
+  select case
+    when lower(p_category) ~ '(bahan|es batu|cup|sedotan|plastik|gula|teh|sirup|susu|boba|jelly|topping|kemasan)' then 'bahan'
+    when lower(p_category) ~ '(peralatan|alat|blender|freezer|kulkas|gerobak|etalase)' then 'aset'
+    when lower(p_category) ~ '(pribadi|prive)' then 'prive'
+    else 'operasional' end
+$$;
+update kasir.expenses set kind = kasir.guess_kind(category) where kind is null;
+alter table kasir.expenses alter column kind set default 'operasional';
+alter table kasir.expenses alter column kind set not null;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'expenses_kind_check' and conrelid = 'kasir.expenses'::regclass) then
+    alter table kasir.expenses add constraint expenses_kind_check
+      check (kind in ('bahan', 'operasional', 'aset', 'prive', 'modal', 'pendapatan_lain'));
+  end if;
+end $$;
+
 -- Lapisan pengaman tambahan: RLS aktif tanpa policy = tertutup untuk semua peran selain pemilik tabel.
 alter table kasir.settings enable row level security;
 alter table kasir.users enable row level security;
@@ -137,6 +178,8 @@ alter table kasir.transactions enable row level security;
 alter table kasir.items enable row level security;
 alter table kasir.closings enable row level security;
 alter table kasir.expenses enable row level security;
+alter table kasir.ingredients enable row level security;
+alter table kasir.recipes enable row level security;
 
 -- ---------------------------------------------------------------- fungsi bantu (internal, tidak bisa dipanggil dari browser)
 create or replace function kasir.tz() returns text
@@ -212,7 +255,9 @@ language sql immutable set search_path = '' as $$
   select jsonb_build_object('id', u.id, 'name', u.name, 'role', u.role)
 $$;
 
-create or replace function kasir.trx_json(p_id bigint) returns jsonb
+drop function if exists kasir.trx_json(bigint);
+-- p_cost: sertakan HPP per item (hanya untuk pemilik)
+create or replace function kasir.trx_json(p_id bigint, p_cost boolean default false) returns jsonb
 language sql stable set search_path = '' as $$
   select jsonb_build_object(
     'id', t.id, 'code', t.code, 'created_at', t.created_at,
@@ -221,7 +266,8 @@ language sql stable set search_path = '' as $$
     'cash_received', t.cash_received, 'note', t.note, 'status', t.status, 'void_reason', t.void_reason,
     'voided_at', t.voided_at, 'closing_id', t.closing_id, 'user_id', t.user_id,
     'kasir', u.name, 'voided_by_name', vu.name,
-    'items', coalesce((select jsonb_agg(jsonb_build_object('name', i.product_name, 'price', i.price, 'qty', i.qty, 'subtotal', i.subtotal) order by i.id)
+    'items', coalesce((select jsonb_agg(jsonb_build_object('name', i.product_name, 'price', i.price, 'qty', i.qty, 'subtotal', i.subtotal)
+                                || case when p_cost then jsonb_build_object('cost', i.cost) else '{}'::jsonb end order by i.id)
                          from kasir.items i where i.transaction_id = t.id), '[]'::jsonb))
   from kasir.transactions t
   join kasir.users u on u.id = t.user_id
@@ -229,12 +275,22 @@ language sql stable set search_path = '' as $$
   where t.id = p_id
 $$;
 
+-- HPP 1 menu: dari resep bila ada, kalau tidak dari HPP yang diketik langsung (null = belum diisi)
+create or replace function kasir.product_hpp(p_id bigint) returns int
+language sql stable set search_path = '' as $$
+  select case
+    when exists (select 1 from kasir.recipes where product_id = p_id) then
+      (select round(sum(g.pack_price::numeric / g.pack_qty * r.qty))::int
+         from kasir.recipes r join kasir.ingredients g on g.id = r.ingredient_id where r.product_id = p_id)
+    else (select hpp_manual from kasir.products where id = p_id) end
+$$;
+
 create or replace function kasir.expense_json(p_id bigint) returns jsonb
 language sql stable set search_path = '' as $$
   select jsonb_build_object(
     'id', e.id, 'created_at', e.created_at, 'local_date', to_char(e.local_date, 'YYYY-MM-DD'),
     'local_time', to_char(e.local_time, 'HH24:MI:SS'), 'category', e.category, 'description', e.description,
-    'amount', e.amount, 'source', e.source, 'status', e.status, 'deleted_at', e.deleted_at,
+    'amount', e.amount, 'source', e.source, 'kind', e.kind, 'status', e.status, 'deleted_at', e.deleted_at,
     'closing_id', e.closing_id, 'user_id', e.user_id, 'user_name', u.name, 'deleted_by_name', du.name)
   from kasir.expenses e
   join kasir.users u on u.id = e.user_id
@@ -262,7 +318,8 @@ language sql stable set search_path = '' as $$
       from kasir.transactions where user_id = p_user_id and status = 'paid' and closing_id is null),
   e as (
     select count(*) as expense_count, coalesce(sum(amount), 0) as expense_cash
-      from kasir.expenses where user_id = p_user_id and status = 'active' and source = 'laci' and closing_id is null)
+      from kasir.expenses where user_id = p_user_id and status = 'active' and source = 'laci' and closing_id is null
+       and kind not in ('modal', 'pendapatan_lain'))
   select jsonb_build_object('trx_count', s.trx_count, 'total_sales', s.total_sales, 'cash_sales', s.cash_sales,
     'qris', s.qris, 'transfer', s.transfer, 'cups', s.cups, 'first_at', s.first_at,
     'expense_count', e.expense_count, 'expense_cash', e.expense_cash,
@@ -270,16 +327,27 @@ language sql stable set search_path = '' as $$
   from s, e
 $$;
 
+-- Laba bersih = penjualan − HPP − biaya operasional + pendapatan lain.
+-- Belanja bahan tidak dikurangkan lagi (sudah lewat HPP); beli peralatan & ambil uang pribadi bukan biaya.
 create or replace function kasir.sum_range(p_from date, p_to date) returns jsonb
 language sql stable set search_path = '' as $$
   with s as (select count(*) as trx_count, coalesce(sum(total), 0) as total, coalesce(sum(item_count), 0) as cups
                from kasir.transactions where status = 'paid' and local_date between p_from and p_to),
-       e as (select count(*) as expense_count, coalesce(sum(amount), 0) as expense
+       h as (select coalesce(sum(i.cost::bigint * i.qty), 0) as hpp, coalesce(sum(i.qty) filter (where i.cost is null), 0) as hpp_missing
+               from kasir.items i join kasir.transactions t on t.id = i.transaction_id
+              where t.status = 'paid' and t.local_date between p_from and p_to),
+       e as (select count(*) filter (where kind not in ('modal', 'pendapatan_lain')) as expense_count,
+                    coalesce(sum(amount) filter (where kind not in ('modal', 'pendapatan_lain')), 0) as expense,
+                    coalesce(sum(amount) filter (where kind = 'operasional'), 0) as opex,
+                    coalesce(sum(amount) filter (where kind = 'pendapatan_lain'), 0) as other_income
                from kasir.expenses where status = 'active' and local_date between p_from and p_to)
   select jsonb_build_object('from', to_char(p_from, 'YYYY-MM-DD'), 'to', to_char(p_to, 'YYYY-MM-DD'),
     'trx_count', s.trx_count, 'total', s.total, 'cups', s.cups,
-    'expense_count', e.expense_count, 'expense', e.expense, 'profit', s.total - e.expense)
-  from s, e
+    'hpp', h.hpp, 'hpp_missing', h.hpp_missing, 'gross', s.total - h.hpp,
+    'opex', e.opex, 'other_income', e.other_income, 'cost', h.hpp + e.opex,
+    'expense_count', e.expense_count, 'expense', e.expense,
+    'profit', s.total - h.hpp - e.opex + e.other_income)
+  from s, h, e
 $$;
 
 -- deret per hari ('day') atau per bulan ('month'), termasuk periode tanpa penjualan
@@ -293,14 +361,22 @@ language sql stable set search_path = '' as $$
   s as (select case when p_group = 'month' then date_trunc('month', local_date)::date else local_date end as k,
                count(*) as trx_count, sum(total) as total, sum(item_count) as cups
           from kasir.transactions where status = 'paid' and local_date between p_from and p_to group by 1),
+  h as (select case when p_group = 'month' then date_trunc('month', t.local_date)::date else t.local_date end as k,
+               sum(i.cost::bigint * i.qty) as hpp
+          from kasir.items i join kasir.transactions t on t.id = i.transaction_id
+         where t.status = 'paid' and t.local_date between p_from and p_to group by 1),
   e as (select case when p_group = 'month' then date_trunc('month', local_date)::date else local_date end as k,
-               sum(amount) as expense
+               sum(amount) filter (where kind not in ('modal', 'pendapatan_lain')) as expense,
+               sum(amount) filter (where kind = 'operasional') as opex,
+               sum(amount) filter (where kind = 'pendapatan_lain') as other_income
           from kasir.expenses where status = 'active' and local_date between p_from and p_to group by 1)
   select coalesce(jsonb_agg(jsonb_build_object(
       'key', to_char(keys.k, case when p_group = 'month' then 'YYYY-MM' else 'YYYY-MM-DD' end),
       'trx_count', coalesce(s.trx_count, 0), 'total', coalesce(s.total, 0), 'cups', coalesce(s.cups, 0),
-      'expense', coalesce(e.expense, 0), 'profit', coalesce(s.total, 0) - coalesce(e.expense, 0)) order by keys.k), '[]'::jsonb)
-  from keys left join s on s.k = keys.k left join e on e.k = keys.k
+      'hpp', coalesce(h.hpp, 0), 'opex', coalesce(e.opex, 0), 'other_income', coalesce(e.other_income, 0),
+      'cost', coalesce(h.hpp, 0) + coalesce(e.opex, 0), 'expense', coalesce(e.expense, 0),
+      'profit', coalesce(s.total, 0) - coalesce(h.hpp, 0) - coalesce(e.opex, 0) + coalesce(e.other_income, 0)) order by keys.k), '[]'::jsonb)
+  from keys left join s on s.k = keys.k left join h on h.k = keys.k left join e on e.k = keys.k
 $$;
 
 -- ---------------------------------------------------------------- API untuk browser
@@ -429,27 +505,117 @@ create or replace function public.kasir_products(p_token text, p_all boolean def
 language plpgsql stable security definer set search_path = '' as $$
 declare v_user kasir.users := kasir.auth(p_token); v_all boolean := coalesce(p_all, false) and v_user.role = 'owner';
 begin
-  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'category', category, 'price', price, 'active', active)
-                                     order by category, price, name)
-                     from kasir.products where v_all or active), '[]'::jsonb);
+  -- HPP hanya terlihat oleh pemilik
+  return coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'category', p.category, 'price', p.price, 'active', p.active)
+                     || case when v_user.role = 'owner' then jsonb_build_object('hpp', kasir.product_hpp(p.id), 'hpp_manual', p.hpp_manual,
+                          'has_recipe', exists (select 1 from kasir.recipes r where r.product_id = p.id)) else '{}'::jsonb end
+                     order by p.category, p.price, p.name)
+                     from kasir.products p where v_all or p.active), '[]'::jsonb);
 end $$;
 
-create or replace function public.kasir_save_product(p_token text, p_id bigint, p_name text, p_category text, p_price int, p_active boolean default true)
+drop function if exists public.kasir_save_product(text, bigint, text, text, int, boolean);
+create or replace function public.kasir_save_product(p_token text, p_id bigint, p_name text, p_category text, p_price int,
+  p_active boolean default true, p_hpp_manual int default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare v_name text := kasir.clean(p_name, 60); v_cat text := coalesce(kasir.clean(p_category, 40), 'Lainnya'); v_id bigint;
 begin
   perform kasir.owner(p_token);
   if v_name is null then raise exception 'Nama menu wajib diisi'; end if;
   if p_price is null or p_price < 0 or p_price > 10000000 then raise exception 'Harga tidak valid'; end if;
+  if p_hpp_manual is not null and (p_hpp_manual < 0 or p_hpp_manual > 10000000) then raise exception 'HPP tidak valid'; end if;
   if p_id is null then
-    insert into kasir.products (name, category, price) values (v_name, v_cat, p_price) returning id into v_id;
+    insert into kasir.products (name, category, price, hpp_manual) values (v_name, v_cat, p_price, p_hpp_manual) returning id into v_id;
   else
-    update kasir.products set name = v_name, category = v_cat, price = p_price, active = coalesce(p_active, true)
+    update kasir.products set name = v_name, category = v_cat, price = p_price, active = coalesce(p_active, true), hpp_manual = p_hpp_manual
      where id = p_id returning id into v_id;
     if v_id is null then raise exception 'Menu tidak ditemukan'; end if;
   end if;
-  return (select jsonb_build_object('id', id, 'name', name, 'category', category, 'price', price, 'active', active)
+  return (select jsonb_build_object('id', id, 'name', name, 'category', category, 'price', price, 'active', active,
+                 'hpp', kasir.product_hpp(id), 'hpp_manual', hpp_manual)
             from kasir.products where id = v_id);
+end $$;
+
+-- ---------- bahan & HPP (pemilik)
+create or replace function public.kasir_hpp_data(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform kasir.owner(p_token);
+  return jsonb_build_object(
+    'ingredients', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'unit', g.unit,
+        'pack_price', g.pack_price, 'pack_qty', g.pack_qty, 'unit_cost', round(g.pack_price::numeric / g.pack_qty, 4), 'active', g.active,
+        'used', (select count(*) from kasir.recipes r where r.ingredient_id = g.id)) order by g.active desc, g.name)
+      from kasir.ingredients g), '[]'::jsonb),
+    'products', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'category', p.category, 'price', p.price,
+        'active', p.active, 'hpp', kasir.product_hpp(p.id), 'hpp_manual', p.hpp_manual,
+        'recipe', coalesce((select jsonb_agg(jsonb_build_object('ingredient_id', r.ingredient_id, 'qty', r.qty) order by g.name)
+                              from kasir.recipes r join kasir.ingredients g on g.id = r.ingredient_id where r.product_id = p.id), '[]'::jsonb))
+        order by p.active desc, p.category, p.price, p.name)
+      from kasir.products p), '[]'::jsonb),
+    -- item terjual yang belum punya HPP, dan yang bisa diisi dengan HPP sekarang
+    'missing', (select coalesce(sum(i.qty), 0) from kasir.items i join kasir.transactions t on t.id = i.transaction_id
+                 where i.cost is null and t.status = 'paid'),
+    'fillable', (select coalesce(sum(i.qty), 0) from kasir.items i join kasir.transactions t on t.id = i.transaction_id
+                  where i.cost is null and t.status = 'paid' and kasir.product_hpp(i.product_id) is not null));
+end $$;
+
+create or replace function public.kasir_save_ingredient(p_token text, p_id bigint, p_name text, p_unit text,
+  p_pack_price int, p_pack_qty numeric, p_active boolean default true)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_name text := kasir.clean(p_name, 60); v_id bigint;
+begin
+  perform kasir.owner(p_token);
+  if v_name is null then raise exception 'Nama bahan wajib diisi'; end if;
+  if p_unit is null or p_unit not in ('gram', 'ml', 'pcs') then raise exception 'Satuan tidak valid'; end if;
+  if p_pack_price is null or p_pack_price < 0 or p_pack_price > 100000000 then raise exception 'Harga beli tidak valid'; end if;
+  if p_pack_qty is null or p_pack_qty <= 0 or p_pack_qty > 10000000 then raise exception 'Isi kemasan tidak valid'; end if;
+  if p_id is null then
+    insert into kasir.ingredients (name, unit, pack_price, pack_qty) values (v_name, p_unit, p_pack_price, p_pack_qty) returning id into v_id;
+  else
+    update kasir.ingredients set name = v_name, unit = p_unit, pack_price = p_pack_price, pack_qty = p_pack_qty,
+           active = coalesce(p_active, true) where id = p_id returning id into v_id;
+    if v_id is null then raise exception 'Bahan tidak ditemukan'; end if;
+  end if;
+  return (select jsonb_build_object('id', id, 'name', name, 'unit', unit, 'pack_price', pack_price, 'pack_qty', pack_qty, 'active', active)
+            from kasir.ingredients where id = v_id);
+end $$;
+
+-- p_items: [{"ingredientId": 1, "qty": 5}, ...]  (kosong = hapus resep)
+create or replace function public.kasir_save_recipe(p_token text, p_product_id bigint, p_items jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  perform kasir.owner(p_token);
+  if not exists (select 1 from kasir.products where id = p_product_id) then raise exception 'Menu tidak ditemukan'; end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array' then raise exception 'Resep tidak valid'; end if;
+  if jsonb_array_length(p_items) > 50 then raise exception 'Terlalu banyak bahan'; end if;
+  if exists (select 1 from jsonb_array_elements(p_items) e
+              where coalesce(e ->> 'ingredientId', '') !~ '^[0-9]{1,18}$'
+                 or coalesce(e ->> 'qty', '') !~ '^[0-9]{1,7}(\.[0-9]{1,3})?$'
+                 or case when coalesce(e ->> 'qty', '') ~ '^[0-9]{1,7}(\.[0-9]{1,3})?$' then (e ->> 'qty')::numeric <= 0 else true end) then
+    raise exception 'Takaran bahan tidak valid';
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_items) e
+              where not exists (select 1 from kasir.ingredients g where g.id = (e ->> 'ingredientId')::bigint)) then
+    raise exception 'Ada bahan yang tidak ditemukan';
+  end if;
+  delete from kasir.recipes where product_id = p_product_id;
+  insert into kasir.recipes (product_id, ingredient_id, qty)
+  select p_product_id, (e ->> 'ingredientId')::bigint, sum((e ->> 'qty')::numeric)
+    from jsonb_array_elements(p_items) e group by 2;
+  return jsonb_build_object('hpp', kasir.product_hpp(p_product_id));
+end $$;
+
+-- isi HPP untuk penjualan lama yang belum punya HPP, memakai HPP menu saat ini
+create or replace function public.kasir_apply_cost(p_token text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare v_n bigint;
+begin
+  perform kasir.owner(p_token);
+  with u as (
+    update kasir.items i set cost = kasir.product_hpp(i.product_id)
+     where i.cost is null and i.product_id is not null and kasir.product_hpp(i.product_id) is not null
+    returning i.qty)
+  select coalesce(sum(qty), 0) into v_n from u;
+  return jsonb_build_object('updated', v_n);
 end $$;
 
 -- ---------- karyawan
@@ -548,8 +714,8 @@ begin
           v_date, v_local::time, v_total, v_count, p_payment_method, v_cash, kasir.clean(p_note, 140))
   returning id into v_id;
 
-  insert into kasir.items (transaction_id, product_id, product_name, category, price, qty, subtotal)
-  select v_id, p.id, p.name, p.category, p.price, l.qty, p.price * l.qty
+  insert into kasir.items (transaction_id, product_id, product_name, category, price, qty, subtotal, cost)
+  select v_id, p.id, p.name, p.category, p.price, l.qty, p.price * l.qty, kasir.product_hpp(p.id)
     from (select (e ->> 'productId')::bigint as pid, sum((e ->> 'qty')::int) as qty, min(o) as o
             from jsonb_array_elements(p_items) with ordinality as x(e, o) group by 1) l
     join kasir.products p on p.id = l.pid
@@ -570,7 +736,7 @@ begin
     v_from := coalesce(p_from, kasir.today()); v_to := coalesce(p_to, v_from); v_uid := p_user_id;
   end if;
   return coalesce((
-    select jsonb_agg(kasir.trx_json(t.id) order by t.id desc)
+    select jsonb_agg(kasir.trx_json(t.id, v_user.role = 'owner') order by t.id desc)
       from (select id from kasir.transactions
              where local_date between v_from and v_to
                and (v_uid is null or user_id = v_uid)
@@ -658,25 +824,30 @@ begin
                             order by local_date desc, id desc limit 5000) x), '[]'::jsonb);
 end $$;
 
+drop function if exists public.kasir_add_expense(text, text, text, int, text, date);
 create or replace function public.kasir_add_expense(p_token text, p_category text, p_description text, p_amount int,
-  p_source text default 'laci', p_date date default null)
+  p_source text default 'laci', p_date date default null, p_kind text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_user kasir.users := kasir.auth(p_token); v_cat text := kasir.clean(p_category, 40);
-  v_source text; v_local timestamp := kasir.local_ts(); v_date date; v_id bigint;
+  v_source text; v_kind text; v_local timestamp := kasir.local_ts(); v_date date; v_id bigint;
 begin
-  if v_cat is null then raise exception 'Jenis pengeluaran wajib diisi'; end if;
-  if p_amount is null or p_amount <= 0 or p_amount > 1000000000 then raise exception 'Jumlah pengeluaran tidak valid'; end if;
-  -- kasir selalu membayar dari laci; pemilik boleh memilih
-  v_source := case when v_user.role = 'owner' and p_source = 'pemilik' then 'pemilik' else 'laci' end;
+  if v_cat is null then raise exception 'Keterangan jenis wajib diisi'; end if;
+  if p_amount is null or p_amount <= 0 or p_amount > 1000000000 then raise exception 'Jumlah tidak valid'; end if;
+  v_kind := coalesce(nullif(p_kind, ''), kasir.guess_kind(v_cat));
+  if v_kind not in ('bahan', 'operasional', 'aset', 'prive', 'modal', 'pendapatan_lain') then raise exception 'Jenis catatan tidak valid'; end if;
+  if v_user.role <> 'owner' and v_kind in ('prive', 'modal', 'pendapatan_lain') then raise exception 'Hanya pemilik yang boleh mencatat ini'; end if;
+  -- kasir selalu membayar dari laci; pemilik boleh memilih. Uang masuk (modal/pendapatan lain) dicatat di luar laci.
+  v_source := case when v_kind in ('modal', 'pendapatan_lain') then 'pemilik'
+                   when v_user.role = 'owner' and p_source = 'pemilik' then 'pemilik' else 'laci' end;
   v_date := v_local::date;
   if v_user.role = 'owner' and p_date is not null then
     if p_date > v_date then raise exception 'Tanggal tidak valid'; end if;
     if p_date <> v_date and v_source = 'laci' then raise exception 'Pengeluaran dari laci hanya bisa dicatat untuk hari ini'; end if;
     v_date := p_date;
   end if;
-  insert into kasir.expenses (user_id, local_date, local_time, category, description, amount, source)
-  values (v_user.id, v_date, v_local::time, v_cat, kasir.clean(p_description, 140), p_amount, v_source)
+  insert into kasir.expenses (user_id, local_date, local_time, category, description, amount, source, kind)
+  values (v_user.id, v_date, v_local::time, v_cat, kasir.clean(p_description, 140), p_amount, v_source, v_kind)
   returning id into v_id;
   return kasir.expense_json(v_id);
 end $$;
@@ -697,18 +868,22 @@ begin
   return kasir.expense_json(p_id);
 end $$;
 
+-- daftar pilihan: [{name, kind}], yang sering dipakai lebih dulu
 create or replace function public.kasir_expense_categories(p_token text) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
 begin
   perform kasir.auth(p_token);
-  return (select coalesce(jsonb_agg(c order by o), '[]'::jsonb) from (
-    select c, min(o) as o from (
-      select category as c, row_number() over (order by count(*) desc) as o
+  return (select coalesce(jsonb_agg(jsonb_build_object('name', c, 'kind', k) order by o), '[]'::jsonb) from (
+    select c, (array_agg(k order by o))[1] as k, min(o) as o from (
+      select category as c, mode() within group (order by kind) as k, row_number() over (order by count(*) desc) as o
         from kasir.expenses where status = 'active' group by category
       union all
-      select c, 1000 + o from unnest(array['Bahan baku (teh, gula, sirup)', 'Es batu', 'Cup, sedotan & plastik',
-        'Gas / listrik / air', 'Gaji karyawan', 'Sewa tempat', 'Peralatan', 'Lain-lain']) with ordinality as d(c, o)
-    ) a group by c order by o limit 30) b);
+      select d.c, d.k, 1000 + d.o from unnest(
+        array['Bahan baku (teh, gula, sirup)', 'Es batu', 'Cup, sedotan & plastik', 'Gas / listrik / air', 'Gaji karyawan',
+              'Sewa tempat', 'Peralatan', 'Ambil uang pribadi', 'Tambahan modal', 'Pendapatan lain', 'Lain-lain'],
+        array['bahan', 'bahan', 'bahan', 'operasional', 'operasional', 'operasional', 'aset', 'prive', 'modal', 'pendapatan_lain', 'operasional'])
+        with ordinality as d(c, k, o)
+    ) a group by c order by min(o) limit 40) b);
 end $$;
 
 -- ---------- laporan (pemilik)
@@ -746,8 +921,11 @@ begin
     'from', to_char(v_from, 'YYYY-MM-DD'), 'to', to_char(v_to, 'YYYY-MM-DD'), 'group', v_group,
     'summary', kasir.sum_range(v_from, v_to),
     'series', kasir.series(v_from, v_to, v_group),
-    'products', coalesce((select jsonb_agg(jsonb_build_object('name', name, 'category', category, 'qty', qty, 'total', total) order by total desc)
-        from (select i.product_name as name, i.category, sum(i.qty) as qty, sum(i.subtotal) as total
+    'products', coalesce((select jsonb_agg(jsonb_build_object('name', name, 'category', category, 'qty', qty, 'total', total,
+                                                                 'hpp', hpp, 'missing', missing, 'known', known, 'gross', known - hpp) order by total desc)
+        from (select i.product_name as name, i.category, sum(i.qty) as qty, sum(i.subtotal) as total,
+                     coalesce(sum(i.subtotal) filter (where i.cost is not null), 0) as known, -- penjualan yang HPP-nya diketahui
+                     coalesce(sum(i.cost::bigint * i.qty), 0) as hpp, coalesce(sum(i.qty) filter (where i.cost is null), 0) as missing
                 from kasir.items i join kasir.transactions t on t.id = i.transaction_id
                where t.status = 'paid' and t.local_date between v_from and v_to group by 1, 2) x), '[]'::jsonb),
     'categories', coalesce((select jsonb_agg(jsonb_build_object('name', name, 'qty', qty, 'total', total) order by total desc)
@@ -771,7 +949,12 @@ begin
                   from kasir.closings where local_date between v_from and v_to),
     'expenseCategories', coalesce((select jsonb_agg(jsonb_build_object('name', category, 'count', n, 'total', total) order by total desc)
         from (select category, count(*) as n, sum(amount) as total from kasir.expenses
-               where status = 'active' and local_date between v_from and v_to group by 1) x), '[]'::jsonb));
+               where status = 'active' and local_date between v_from and v_to and kind not in ('modal', 'pendapatan_lain') group by 1) x), '[]'::jsonb),
+    -- rincian per jenis & kategori, untuk laba rugi dan arus kas
+    'ledger', coalesce((select jsonb_agg(jsonb_build_object('kind', kind, 'source', source, 'name', category, 'count', n, 'total', total)
+                                         order by kind, total desc)
+        from (select kind, source, category, count(*) as n, sum(amount) as total from kasir.expenses
+               where status = 'active' and local_date between v_from and v_to group by 1, 2, 3) x), '[]'::jsonb));
 end $$;
 
 -- ---------------------------------------------------------------- hak akses

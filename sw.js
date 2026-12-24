@@ -1,5 +1,5 @@
 // Membuat aplikasi tetap bisa dibuka walau internet putus (halaman Kasir bisa mencatat penjualan offline).
-const V = 'kasir-esteh-v2';
+const V = 'kasir-esteh-v3';
 const INTI = ['./', 'index.html', 'style.css', 'konfigurasi.js', 'supabase.js', 'app.js', 'icon.svg', 'ikon-180.png', 'ikon-192.png', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(V).then((c) => c.addAll(INTI.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));

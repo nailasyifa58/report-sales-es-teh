@@ -13,7 +13,10 @@ Seperti aplikasi Jurnal Quran: **tidak perlu localhost / laptop menyala**. Tampi
 - **Login PIN per karyawan**: setiap penjualan tercatat atas nama kasir yang melayani. PIN dikunci makin lama bila berkali-kali salah.
 - **Tutup kasir**: kasir menghitung uang di laci, aplikasi menunjukkan selisih (kurang/lebih) ke pemilik.
 - **Pengeluaran**: belanja es batu, bahan, gaji, sewa, dll. Pengeluaran dari laci otomatis mengurangi setoran.
-- **Laporan pemilik**: dashboard hari ini / bulan ini / tahun ini, laba, grafik, menu terlaris, jam ramai, per kasir, unduh CSV (Excel).
+- **HPP per menu**: daftar bahan + resep (takaran) → HPP dihitung otomatis dan disimpan di setiap penjualan. Bisa juga diketik langsung.
+- **Laporan keuangan**: laba rugi (penjualan − HPP − biaya operasional + pendapatan lain), arus kas, menu paling menguntungkan.
+- **Catatan kas lengkap**: belanja bahan, biaya operasional, beli peralatan, ambil uang pribadi, tambahan modal, pendapatan lain.
+- **Laporan pemilik**: dashboard hari ini / bulan ini / tahun ini, grafik, menu terlaris, jam ramai, per kasir, unduh CSV (Excel).
 - **Pembatalan transaksi wajib beralasan** dan terlihat oleh pemilik.
 - Bisa dipasang di layar utama HP (PWA).
 

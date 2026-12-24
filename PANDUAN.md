@@ -30,7 +30,7 @@ Data kasir disimpan di tempat terpisah (namanya `kasir`), sehingga **tidak berca
 
    ✍️ **Catat kode 8 huruf/angka itu.** Kode ini dibutuhkan sekali saja di Langkah 3, supaya hanya Anda yang bisa menjadi pemilik aplikasi.
 
-> Kalau suatu saat aplikasi diperbarui, cukup ulangi langkah 3–6. Data lama tetap aman.
+> **Kalau aplikasi diperbarui** (misalnya saat fitur HPP ditambahkan), cukup ulangi langkah 3–6 dengan isi `supabase.sql` yang terbaru. Data lama tetap aman, dan hasilnya akan bertuliskan *"Aplikasi sudah pernah disiapkan, data lama aman."*
 
 <details>
 <summary>Ingin proyek Supabase tersendiri? (tidak wajib)</summary>
@@ -118,6 +118,44 @@ Sekarang ada ikon 🧋 di layar HP yang terbuka seperti aplikasi biasa.
 - **Tutup Kasir** baru bisa dilakukan setelah semua transaksi offline terkirim.
 - Jangan menghapus data browser / *cache* di HP kasir saat masih ada transaksi yang belum terkirim.
 - Supaya bisa offline, aplikasi harus **pernah dibuka dengan internet** dulu di HP tersebut.
+
+---
+
+## HPP & laporan laba rugi
+
+**HPP** (harga pokok penjualan) = modal bahan untuk 1 porsi. Dengan HPP, laporan bisa menghitung **laba bersih** yang sebenarnya.
+
+### Mengisi HPP (sekali di awal, lalu bila harga bahan berubah)
+1. Buka **Bahan & HPP** (di HP: **Lainnya → Bahan & HPP**).
+2. **Tambah bahan** satu per satu: nama, satuan, harga beli, dan isi kemasannya.
+   Contoh: *Gula pasir* · gram · Rp18.000 · isi 1.000 (karena 1 kg = 1.000 gram). Aplikasi menghitung harga per gram sendiri.
+   Jangan lupa bahan kemasan: cup, sedotan, plastik, dan es batu.
+3. Di daftar **HPP per menu**, ketuk **Atur resep** → pilih bahan dan takarannya untuk **1 porsi** → **Simpan resep**.
+4. Malas mengatur resep? Buka **Menu → Ubah** dan ketik saja perkiraan **HPP per porsi**.
+5. Jika muncul tombol **Isi HPP penjualan lama**, ketuk sekali agar penjualan sebelum HPP diisi ikut terhitung.
+
+Harga gula naik? Cukup ubah harga gula di **Bahan & HPP**. HPP semua menu ikut berubah untuk penjualan berikutnya, sedangkan laporan lama tidak berubah.
+
+### Jenis catatan di halaman Pengeluaran
+Pilih **Jenis** yang tepat supaya laporan benar (aplikasi menebak otomatis dari nama, tapi bisa diganti):
+
+| Jenis | Contoh | Masuk laba rugi? |
+|---|---|---|
+| Belanja bahan | teh, gula, sirup, cup, es batu | Tidak langsung (sudah lewat HPP) |
+| Biaya operasional | gaji, sewa, listrik, gas, air | Ya, mengurangi laba |
+| Beli peralatan | blender, freezer, gerobak | Tidak (barang awet) |
+| Ambil uang pribadi | uang usaha dipakai pribadi | Tidak (bukan biaya usaha) |
+| **Uang masuk:** Tambahan modal | uang pribadi dimasukkan ke usaha | Tidak (bukan pendapatan) |
+| **Uang masuk:** Pendapatan lain | jual kardus bekas | Ya, menambah laba |
+
+Uang masuk hanya bisa dicatat pemilik: buka **Pengeluaran** → tombol **⬇ Uang masuk**.
+
+### Membaca laporan
+Di halaman **Laporan** ada:
+- **Laba rugi**: Penjualan − HPP = *laba kotor*; dikurangi biaya operasional (ditambah pendapatan lain) = **laba bersih**.
+- **Arus kas**: semua uang yang benar-benar masuk dan keluar, termasuk beli peralatan, ambil uang pribadi, dan tambahan modal.
+- **Menu paling menguntungkan**: untung per menu, bukan hanya yang paling laris.
+- Tombol **⬇ Laba rugi (CSV)** untuk dibuka di Excel / Google Sheets.
 
 ---
 

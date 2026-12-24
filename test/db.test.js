@@ -199,8 +199,10 @@ test('pengeluaran: mengurangi setoran laci dan masuk ke laba', async () => {
 
   assert.equal((await call('kasir_expenses', { p_token: kasir })).length, 2);
   const cats = await call('kasir_expense_categories', { p_token: kasir });
-  assert.equal(cats[0], 'Es batu');
-  assert.ok(cats.includes('Gaji karyawan'));
+  assert.deepEqual(cats[0], { name: 'Es batu', kind: 'bahan' });
+  assert.ok(cats.some((c) => c.name === 'Gaji karyawan' && c.kind === 'operasional'));
+  assert.equal(es.kind, 'bahan'); // ditebak dari nama
+  assert.equal(sewa.kind, 'operasional');
 
   const shift = (await call('kasir_shift', { p_token: kasir })).open;
   assert.equal(shift.cash_sales, 40000);
@@ -215,13 +217,19 @@ test('pengeluaran: mengurangi setoran laci dan masuk ke laba', async () => {
   const sum = await call('kasir_summary', { p_token: owner });
   assert.equal(sum.today.total, 40000);
   assert.equal(sum.today.expense, 10000);
-  assert.equal(sum.today.profit, 30000);
+  // es batu = belanja bahan: tidak dikurangkan dari laba (masuk lewat HPP), tapi tetap mengurangi uang laci
+  assert.equal(sum.today.opex, 0);
+  assert.equal(sum.today.profit, 40000);
+  assert.equal(sum.today.hpp_missing, 5);
   assert.equal(sum.month.expense, 510000);
-  assert.equal(sum.month.profit, 40000 - 510000);
+  assert.equal(sum.month.opex, 500000);
+  assert.equal(sum.month.profit, 40000 - 500000);
 
   const r = await call('kasir_report', { p_token: owner, p_from: '2026-05-01', p_to: '2026-05-31', p_group: 'day' });
   assert.equal(r.series[0].expense, 500000);
-  assert.equal(r.series[4].profit, 30000);
+  assert.equal(r.series[4].profit, 40000);
+  assert.equal(r.series[0].profit, -500000);
+  assert.deepEqual(r.ledger.map((l) => [l.kind, l.source, l.name, l.total]), [['bahan', 'laci', 'Es batu', 10000], ['operasional', 'pemilik', 'Sewa tempat', 500000]]);
   assert.equal(r.expenseCategories[0].name, 'Sewa tempat');
   assert.equal(r.expenseCategories.length, 2); // yang dihapus tidak dihitung
 });
@@ -294,4 +302,93 @@ test('keamanan: data hanya bisa diakses lewat fungsi kasir_* dengan sesi yang sa
   await call('kasir_change_pin', { p_token: s.token, p_old_pin: '1234', p_new_pin: '4321' });
   await fails(call('kasir_me', { p_token: other }), /masuk/);
   assert.equal((await call('kasir_me', { p_token: s.token })).user.name, 'Bos');
+});
+
+test('HPP per menu, laba rugi & uang masuk', async () => {
+  await reset();
+  now = '2026-09-10T03:00:00Z';
+  const owner = (await call('kasir_setup', { ...setupArgs, p_shop_name: 'X', p_name: 'Bos', p_pin: '1234', p_sample_menu: true })).token;
+  const k = await call('kasir_save_user', { p_token: owner, p_id: null, p_name: 'Sari', p_pin: '2222' });
+  const kasir = (await call('kasir_login', { p_user_id: k.id, p_pin: '2222' })).token;
+  const prods = await call('kasir_products', { p_token: owner, p_all: true });
+  const leci = prods.find((p) => p.name === 'Es Teh Leci'); // 7000
+  const thai = prods.find((p) => p.name === 'Thai Tea'); // 8000
+  assert.equal(leci.hpp, null);
+  assert.equal('hpp' in (await call('kasir_products', { p_token: kasir }))[0], false); // kasir tidak melihat HPP
+
+  // jual sebelum HPP diisi
+  await call('kasir_create_transaction', { p_token: kasir, p_items: [{ productId: leci.id, qty: 2 }], p_payment_method: 'tunai' });
+
+  // bahan: teh 20.000/1000 g, gula 18.000/1000 g, sirup 60.000/600 ml, cup 45.000/100 pcs
+  const bahan = {};
+  for (const [name, unit, price, qty] of [['Teh', 'gram', 20000, 1000], ['Gula', 'gram', 18000, 1000], ['Sirup leci', 'ml', 60000, 600], ['Cup', 'pcs', 45000, 100]]) {
+    bahan[name] = (await call('kasir_save_ingredient', { p_token: owner, p_id: null, p_name: name, p_unit: unit, p_pack_price: price, p_pack_qty: qty })).id;
+  }
+  await fails(call('kasir_save_ingredient', { p_token: owner, p_id: null, p_name: 'X', p_unit: 'kg', p_pack_price: 1, p_pack_qty: 1 }), /Satuan/);
+  await fails(call('kasir_save_ingredient', { p_token: owner, p_id: null, p_name: 'X', p_unit: 'gram', p_pack_price: 1, p_pack_qty: 0 }), /Isi kemasan/);
+  await fails(call('kasir_save_ingredient', { p_token: kasir, p_id: null, p_name: 'X', p_unit: 'gram', p_pack_price: 1, p_pack_qty: 1 }), /Hanya pemilik/);
+
+  // Es Teh Leci: 5 g teh (100) + 20 g gula (360) + 30 ml sirup (3000) + 1 cup (450) = 3910
+  const r1 = await call('kasir_save_recipe', { p_token: owner, p_product_id: leci.id, p_items: [
+    { ingredientId: bahan.Teh, qty: 5 }, { ingredientId: bahan.Gula, qty: 12.5 }, { ingredientId: bahan.Gula, qty: 7.5 },
+    { ingredientId: bahan['Sirup leci'], qty: 30 }, { ingredientId: bahan.Cup, qty: 1 }] });
+  assert.equal(r1.hpp, 3910);
+  await fails(call('kasir_save_recipe', { p_token: owner, p_product_id: leci.id, p_items: [{ ingredientId: bahan.Teh, qty: -1 }] }), /Takaran/);
+  await fails(call('kasir_save_recipe', { p_token: owner, p_product_id: leci.id, p_items: [{ ingredientId: 99999, qty: 1 }] }), /tidak ditemukan/);
+  // Thai Tea: HPP diketik langsung
+  const t = await call('kasir_save_product', { p_token: owner, p_id: thai.id, p_name: thai.name, p_category: thai.category, p_price: 8000, p_active: true, p_hpp_manual: 3500 });
+  assert.equal(t.hpp, 3500);
+
+  const data = await call('kasir_hpp_data', { p_token: owner });
+  assert.equal(data.ingredients.length, 4);
+  assert.equal(Number(data.ingredients.find((g) => g.name === 'Gula').unit_cost), 18);
+  assert.equal(data.products.find((p) => p.id === leci.id).recipe.length, 4);
+  assert.equal(data.missing, 2);
+  assert.equal(data.fillable, 2);
+
+  const trx = await call('kasir_create_transaction', { p_token: kasir, p_items: [{ productId: leci.id, qty: 1 }, { productId: thai.id, qty: 2 }], p_payment_method: 'qris' });
+  assert.equal(trx.total, 23000);
+  let sum = (await call('kasir_summary', { p_token: owner })).today;
+  assert.equal(sum.total, 14000 + 23000);
+  assert.equal(sum.hpp, 3910 + 7000);
+  assert.equal(sum.hpp_missing, 2);
+
+  // isi HPP penjualan lama
+  assert.equal((await call('kasir_apply_cost', { p_token: owner })).updated, 2);
+  // harga gula naik: HPP menu berubah, penjualan yang sudah tercatat tidak
+  await call('kasir_save_ingredient', { p_token: owner, p_id: bahan.Gula, p_name: 'Gula', p_unit: 'gram', p_pack_price: 20000, p_pack_qty: 1000 });
+  assert.equal((await call('kasir_products', { p_token: owner, p_all: true })).find((p) => p.id === leci.id).hpp, 3950);
+
+  // kas: biaya operasional, beli alat, ambil uang pribadi, modal, pendapatan lain
+  await call('kasir_add_expense', { p_token: owner, p_category: 'Gaji karyawan', p_description: null, p_amount: 5000, p_source: 'pemilik' });
+  await call('kasir_add_expense', { p_token: owner, p_category: 'Blender', p_description: null, p_amount: 300000, p_source: 'pemilik', p_kind: 'aset' });
+  await call('kasir_add_expense', { p_token: owner, p_category: 'Ambil uang pribadi', p_description: null, p_amount: 20000, p_source: 'pemilik', p_kind: 'prive' });
+  const modal = await call('kasir_add_expense', { p_token: owner, p_category: 'Tambahan modal', p_description: null, p_amount: 1000000, p_source: 'laci', p_kind: 'modal' });
+  assert.equal(modal.source, 'pemilik'); // uang masuk tidak masuk laci
+  await call('kasir_add_expense', { p_token: owner, p_category: 'Jual kardus bekas', p_description: null, p_amount: 2000, p_kind: 'pendapatan_lain' });
+  await fails(call('kasir_add_expense', { p_token: kasir, p_category: 'Ambil', p_description: null, p_amount: 1, p_kind: 'prive' }), /Hanya pemilik/);
+  await fails(call('kasir_add_expense', { p_token: owner, p_category: 'X', p_description: null, p_amount: 1, p_kind: 'hutang' }), /Jenis/);
+
+  sum = (await call('kasir_summary', { p_token: owner })).today;
+  assert.equal(sum.hpp, 3910 * 3 + 7000);
+  assert.equal(sum.gross, 37000 - 18730);
+  assert.equal(sum.opex, 5000);
+  assert.equal(sum.other_income, 2000);
+  assert.equal(sum.profit, 37000 - 18730 - 5000 + 2000);
+  assert.equal(sum.expense, 5000 + 300000 + 20000); // semua uang keluar
+  assert.equal(sum.hpp_missing, 0);
+
+  const r = await call('kasir_report', { p_token: owner, p_from: '2026-09-10', p_to: '2026-09-10' });
+  const p = r.products.find((x) => x.name === 'Es Teh Leci');
+  assert.deepEqual([p.qty, p.total, p.hpp, p.gross], [3, 21000, 11730, 9270]);
+  assert.equal(r.series[0].profit, sum.profit);
+  assert.equal(r.expenseCategories.some((c) => c.name === 'Tambahan modal'), false);
+  assert.equal(r.ledger.find((l) => l.kind === 'modal').total, 1000000);
+
+  // HPP per item hanya terlihat oleh pemilik
+  assert.equal((await call('kasir_transactions', { p_token: owner }))[0].items[0].cost, 3910);
+  assert.equal('cost' in (await call('kasir_transactions', { p_token: kasir }))[0].items[0], false);
+
+  // shift kasir: modal/pendapatan lain tidak memengaruhi laci
+  assert.equal((await call('kasir_shift', { p_token: kasir })).open.cash, 14000);
 });
