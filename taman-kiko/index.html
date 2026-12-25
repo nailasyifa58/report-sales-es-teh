@@ -37,6 +37,9 @@ h1,h2,h3,p{margin:0}
 .age{display:flex;gap:16px;flex-wrap:wrap;justify-content:center}
 #mulai p{background:#fff;border-radius:20px;padding:6px 18px;max-width:34em}
 
+#tes{display:flex;align-items:center;gap:10px;min-height:52px;padding:6px 22px;border-radius:30px;background:#fff;font-weight:700;font-size:19px;box-shadow:0 5px 0 #17324d33}
+#tes i{width:30px;height:30px}
+
 /* rumah */
 #rumah{overflow-y:auto;overflow-x:hidden}
 #rumah .scene{position:fixed}
@@ -171,7 +174,8 @@ h1,h2,h3,p{margin:0}
   <div class="kiko dance"></div>
   <p>Berapa umur si kecil?</p>
   <div class="age"><button class="big y" data-age="2" id="age2">2–3 tahun</button><button class="big" data-age="4" id="age4">4–5 tahun</button></div>
-  <p>Paling seru dimainkan berdua. Nyalakan suaranya, ya!</p>
+  <button id="tes"><i></i>Coba suaranya dulu</button>
+  <p id="tesTeks" aria-live="polite">Paling seru dimainkan berdua.</p>
 </section>
 
 <section id="rumah" class="screen" hidden>
@@ -199,7 +203,7 @@ h1,h2,h3,p{margin:0}
   <div class="wrap">
     <div class="set" data-k="age"><span>Tingkat</span><button data-v="2">2–3 tahun</button><button data-v="4">4–5 tahun</button></div>
     <div class="set" data-k="limit"><span>Ajak istirahat</span><button data-v="10">10 menit</button><button data-v="15">15 menit</button><button data-v="20">20 menit</button><button data-v="30">30 menit</button></div>
-    <div class="set" data-k="voice"><span>Suara pemandu</span><button data-v="1">Nyala</button><button data-v="0">Mati</button></div>
+    <div class="set" data-k="voice"><span>Suara pemandu</span><button data-v="1">Otomatis</button><button data-v="2">Bawaan game</button><button data-v="0">Mati</button></div>
     <div class="set" data-k="music"><span>Musik latar</span><button data-v="1">Nyala</button><button data-v="0">Mati</button></div>
     <p id="vstat"></p>
     <h3>Cara menemani</h3>
@@ -237,12 +241,23 @@ const save=()=>{try{localStorage.setItem('taman-kiko',JSON.stringify(st))}catch{
 const kecil=()=>st.age<4;
 
 /* ---------- suara ---------- */
-let ac,out,mus;
+let ac,out,mus,stuck=false,kunci=null;
+const iOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(/Mac/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+/* iPhone/iPad membisukan Web Audio saat mode senyap; pemutar hening ini memindahkannya ke jalur media */
+function lepasSenyap(){
+  try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
+  if(!iOS)return;
+  if(!kunci){const n=8000,b=new DataView(new ArrayBuffer(44+n)),w=(o,t)=>[...t].forEach((c,i)=>b.setUint8(o+i,c.charCodeAt(0)));
+    w(0,'RIFF');b.setUint32(4,36+n,true);w(8,'WAVEfmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,1,true);b.setUint32(24,8000,true);b.setUint32(28,8000,true);b.setUint16(32,1,true);b.setUint16(34,8,true);w(36,'data');b.setUint32(40,n,true);for(let i=0;i<n;i++)b.setUint8(44+i,128);
+    kunci=new Audio(URL.createObjectURL(new Blob([b],{type:'audio/wav'})));kunci.loop=true;kunci.setAttribute('playsinline','')}
+  if(kunci.paused)kunci.play().catch(()=>{})}
 function audio(){
+  lepasSenyap();
+  if(ac&&(stuck||ac.state==='closed')){try{ac.close()}catch{}ac=null;stuck=false;mt=0;buf.clear()}
   if(!ac){const C=window.AudioContext||window.webkitAudioContext;if(!C)return;
-    ac=new C();out=ac.createDynamicsCompressor();out.connect(ac.destination);
-    mus=ac.createGain();mus.gain.value=.5;mus.connect(out);setInterval(band,120)}
-  if(ac.state!=='running')ac.resume().catch(()=>{});
+    ac=new C();const k=ac.createDynamicsCompressor();k.connect(ac.destination);out=ac.createGain();out.gain.value=1.5;out.connect(k);
+    mus=ac.createGain();mus.gain.value=.8;mus.connect(out)}
+  if(ac.state!=='running'){const a=ac;a.resume().catch(()=>{});setTimeout(()=>{if(a===ac&&a.state!=='running'&&!document.hidden)stuck=true},1200)}
 }
 function tone(f,at=0,d=.3,v=.2,type='sine',to=0,dest=out){
   if(!ac)return;const t=ac.currentTime+at,o=ac.createOscillator(),g=ac.createGain();
@@ -289,28 +304,41 @@ const LAGU=[[0,4,7,4],[9,7,4,-1],[2,5,9,5],[7,-1,4,-1],[0,4,7,12],[9,12,9,7],[5,
 let mt=0,ms=0,quiet=false,talking=false;
 function band(){
   if(!ac||ac.state!=='running')return;
-  mus.gain.setTargetAtTime(!st.music||quiet||document.hidden?0:talking?.16:.5,ac.currentTime,.12);
+  mus.gain.setTargetAtTime(!st.music||quiet||document.hidden?0:talking?.25:.8,ac.currentTime,.12);
   if(mt<ac.currentTime)mt=ac.currentTime+.05;
   while(mt<ac.currentTime+.4){const at=mt-ac.currentTime,b=ms>>2&7,n=LAGU[b][ms&3];
     if(n>=0)bell(523.25*2**(n/12),at,.1,mus);
     if(!(ms&1))tone(130.8*2**(BAS[b]/12)*(ms&2?1.5:1),at,.3,.13,'triangle',0,mus);
     ms++;mt+=.27}
 }
-const syn=window.speechSynthesis;let vc=null;
-const voices=()=>{if(!syn)return;const v=syn.getVoices(),id=v.filter(x=>/^(id|in)([-_]|$)/i.test(x.lang));
+setInterval(band,120);
+/* suara pemandu: suara Indonesia milik perangkat, atau rekaman bawaan (suara.mp3, dipotong menurut suara.json) */
+const syn=window.speechSynthesis;let vc=null,macet=false,pak=null;const buf=new Map();
+const pakSiap=Promise.all([fetch('suara.json').then(r=>r.json()),fetch('suara.mp3').then(r=>r.arrayBuffer())]).then(([m,d])=>{pak={m,d}}).catch(()=>{});
+const pakaiHP=()=>st.voice===1&&syn&&vc&&!macet;
+const voices=()=>{const v=syn?syn.getVoices():[],id=v.filter(x=>/^(id|in)([-_]|$)/i.test(x.lang));
   vc=id.find(x=>/natural|online|google|premium|enhanced/i.test(x.name))||id[0]||null;
-  $('#vstat').textContent=!syn?'Peramban ini tidak punya suara pemandu. Bacakan tulisan di atas permainan untuk anak, ya.':vc?'Suara bahasa Indonesia siap: '+vc.name+'.':'Suara bahasa Indonesia belum terdeteksi di perangkat ini, jadi pemandu bisa terdengar aneh atau diam. Pasang suara Indonesia di pengaturan text-to-speech perangkat, atau bacakan tulisan di atas permainan.'};
+  $('#vstat').textContent=pakaiHP()?'Memakai suara Indonesia dari perangkat: '+vc.name+'. Kalau tidak terdengar, pilih “Bawaan game”.':'Memakai suara bawaan game. Terdengar agak seperti robot. Kalau perangkat punya suara Indonesia, pilihan “Otomatis” akan memakainya.'};
 voices();if(syn)syn.onvoiceschanged=voices;
-let sayId=0;
+let sayId=0,srcV=null;
+function hush(){sayId++;talking=false;try{syn&&syn.cancel()}catch{}if(srcV){try{srcV.stop()}catch{}srcV=null}}
+async function rekaman(text){await pakSiap;const q=pak&&pak.m[text];if(!q){if(pak)console.warn('rekaman belum ada:',text);return null}
+  if(!ac)return null;if(!buf.has(text)){const a=ac;buf.set(text,new Promise((y,n)=>a.decodeAudioData(pak.d.slice(q[0],q[0]+q[1]),y,n)))}
+  return buf.get(text).catch(()=>null)}
 function say(text){
-  const my=++sayId;try{syn&&syn.cancel()}catch{}
+  hush();const my=sayId;
   return new Promise(ok=>{
-    let ended=false;const fin=()=>{if(ended)return;ended=true;clearTimeout(tm);if(my===sayId)talking=false;ok()};
-    const speak=st.voice&&syn,tm=setTimeout(fin,speak?1200+text.length*110:500+text.length*50);
-    if(!speak)return;talking=true;
-    const u=new SpeechSynthesisUtterance(text);u.lang='id-ID';if(vc)u.voice=vc;u.rate=.88;u.pitch=1.25;
-    const t0=Date.now();u.onend=fin;u.onerror=()=>{if(my!==sayId)fin();else setTimeout(fin,Math.max(0,500+text.length*50-(Date.now()-t0)))};
-    window.__u=u;try{syn.speak(u)}catch{}
+    let ended=false,tm;const fin=()=>{if(ended)return;ended=true;clearTimeout(tm);if(my===sayId)talking=false;ok()};
+    const sunyi=()=>{clearTimeout(tm);tm=setTimeout(fin,500+text.length*50)};
+    const bawaan=async()=>{const b=await rekaman(text);if(my!==sayId)return fin();if(!b||ac.state!=='running')return sunyi();
+      srcV=ac.createBufferSource();const g=ac.createGain();g.gain.value=1.1;srcV.buffer=b;srcV.connect(g).connect(out);srcV.onended=fin;talking=true;srcV.start();clearTimeout(tm);tm=setTimeout(fin,b.duration*1000+600)};
+    if(!st.voice)return sunyi();
+    tm=setTimeout(fin,3000+text.length*110);
+    if(!pakaiHP())return bawaan();
+    talking=true;const u=new SpeechSynthesisUtterance(text);u.lang='id-ID';u.voice=vc;u.rate=.88;u.pitch=1.25;
+    let mulai=false;const gagal=()=>{if(mulai||ended||my!==sayId)return;macet=true;voices();try{syn.cancel()}catch{}bawaan()};
+    u.onstart=()=>mulai=true;u.onend=()=>{if(mulai)fin()};u.onerror=()=>my===sayId?mulai?fin():gagal():fin();
+    setTimeout(gagal,1800);window.__u=u;try{syn.speak(u)}catch{gagal()}
   })}
 
 /* ---------- gambar ---------- */
@@ -410,7 +438,7 @@ async function done(msg){busy=true;const ok=live();fx.yes();round++;$$('#beads i
   if(round<cur.n)return next();
   clear();st.flowers++;save();fx.tada();confetti();$('#puji').textContent=pickOne(PUJI);$('#hore').hidden=false;$('#lagi').focus({preventScroll:true});say('Hore! Selesai! Ada bunga baru di taman Kiko.')}
 function confetti(){for(let i=0;i<46;i++){const b=el('bit');b.style.cssText=`left:${R(100)}vw;background:${pickOne(Object.values(W))};--x:${R(160)-80}px;animation-delay:${R(900)}ms`;document.body.append(b);setTimeout(()=>b.remove(),3700)}}
-function home(){clear();cur=null;clearTimeout(idleT);quiet=false;try{syn&&syn.cancel()}catch{}$('#hore').hidden=true;
+function home(){clear();cur=null;clearTimeout(idleT);quiet=false;hush();$('#hore').hidden=true;
   if(startT&&Date.now()-startT>st.limit*6e4)return rest();
   show('rumah');garden()}
 function garden(){const n=Math.min(st.flowers,24),c=['#ff5f8f','#9355d4','#ee4238','#ff8a26','#2a86ea','#fff27a'];
@@ -481,7 +509,7 @@ const G=[
  l:'Menyimak dan mengenal hewan',r:'Tirukan suara hewan bergantian, lalu saling tebak.',
  async play(s,r){const ks=shuf(Object.keys(HEWAN)),c=el('col');s.append(c);
   if(r===0){ask('Ketuk hewannya. Dengarkan suaranya!');const set=new Set(),row=el('row');c.append(row);ks.slice(0,3).forEach(k=>{const b=el('pick l',hw(k),'button');b.setAttribute('aria-label',k);row.append(b);
-      b.onclick=()=>{if(busy)return;try{syn&&syn.cancel()}catch{}bunyi[k]();b.classList.add('yes');setTimeout(()=>b.classList.remove('yes'),600);set.add(k);const n=set.size===3;if(n)busy=true;later(async()=>{const ok=live();await say(`${cap1(k)}. ${HEWAN[k]}`);if(n&&ok())done()},n?1500:1300)}});return}
+      b.onclick=()=>{if(busy)return;hush();bunyi[k]();b.classList.add('yes');setTimeout(()=>b.classList.remove('yes'),600);set.add(k);const n=set.size===3;if(n)busy=true;later(async()=>{const ok=live();await say(`${cap1(k)}. ${HEWAN[k]}`);if(n&&ok())done()},n?1500:1300)}});return}
   const ops=ks.slice(0,kecil()?2:4),a=pickOne(ops),ok=live();const b=el('round',IC.suara,'button');b.style.cssText='width:26cqmin;height:26cqmin;padding:6cqmin';b.setAttribute('aria-label','Dengarkan lagi');c.append(b);
   const go=()=>{bunyi[a]();later(()=>!busy&&say(HEWAN[a]),1500)};b.onclick=go;
   choices(c,ops.map(k=>({html:hw(k),label:k,ok:k===a,no:`Itu ${k}. Dengarkan lagi, ya.`})),ops.length<3?'l':'',()=>{busy=true;bunyi[a]();later(()=>done(`Benar, ${a}!`),1300)});
@@ -605,6 +633,8 @@ $$('#mulai .kiko,#hore .kiko').forEach(k=>k.innerHTML=kiko('senang',true));$('#r
 $('#pulang').innerHTML=$('#kerumah').innerHTML=IC.rumah;$('#ulang').innerHTML=IC.suara;$('#tutup').innerHTML=IC.x;
 $('#tiles').innerHTML=G.map(g=>`<button class="tile" id="g-${g.id}" data-g="${g.id}" style="--c:${g.c}"><span class="art">${g.art}</span><b>${g.name}</b></button>`).join('');
 $('#lat').innerHTML=G.map(g=>`<div style="--c:${g.c}"><span>${g.art}</span><p style="margin:0"><b>${g.name}</b>${g.l}. <br>Di rumah: ${g.r}</p></div>`).join('');
+$('#tes i').innerHTML=IC.suara;
+$('#tes').onclick=()=>{audio();fx.tada();later(()=>say('Halo, teman!'),1500);setTimeout(()=>$('#tesTeks').textContent=ac&&ac.state==='running'?'Terdengar musik dan sapaan Kiko? Kalau sunyi: naikkan volume media, matikan mode senyap, dan cek sambungan Bluetooth.':'Aplikasi ini menahan suara. Ketuk sekali lagi, atau buka tautannya di Chrome atau Safari.',1300)};
 const begin=()=>{if(!startT)startT=Date.now()};
 $$('[data-age]').forEach(b=>b.onclick=()=>{audio();st.age=+b.dataset.age;save();begin();fx.yes();home();say('Halo! Aku Kiko. Mau main apa hari ini?')});
 $('#tiles').onclick=e=>{const b=e.target.closest('.tile');if(b){audio();fx.tap();open(b.dataset.g)}};
@@ -618,10 +648,11 @@ function hold(b,f){let t;const on=e=>{if(e.type==='keydown'&&(e.repeat||!/Enter|
 const sets=()=>$$('#tua .set').forEach(s=>s.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.v===+st[s.dataset.k]))));
 hold($('#tuaBtn'),()=>{voices();sets();$('#tua').hidden=false;$('#tua').scrollTop=0});
 hold($('#lanjut'),()=>{startT=Date.now();$('#rehat').hidden=true;quiet=false;home()});
-$('#tua').onclick=e=>{const b=e.target.closest('.set button');if(b){st[b.parentNode.dataset.k]=+b.dataset.v;save();sets();if(!st.voice&&syn)syn.cancel()}};
+$('#tua').onclick=e=>{const b=e.target.closest('.set button');if(b){st[b.parentNode.dataset.k]=+b.dataset.v;save();sets();voices();if(b.parentNode.dataset.k==='voice'){hush();audio();say('Halo, teman!')}}};
 $('#tutup').onclick=()=>$('#tua').hidden=true;
-document.addEventListener('pointerdown',()=>{if(ac)audio();idle()},true);
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&syn)syn.cancel()});
+document.addEventListener('pointerdown',idle,true);
+for(const n of['pointerup','touchend','click','keydown'])document.addEventListener(n,audio,true);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){hush();if(kunci)kunci.pause();if(ac)ac.suspend().catch(()=>{})}else if(ac)audio()});
 }
 </script>
 </body>
