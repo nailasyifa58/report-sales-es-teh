@@ -255,7 +255,7 @@ function audio(){
   lepasSenyap();
   if(ac&&(stuck||ac.state==='closed')){try{ac.close()}catch{}ac=null;stuck=false;mt=0;buf.clear()}
   if(!ac){const C=window.AudioContext||window.webkitAudioContext;if(!C)return;
-    ac=new C();const k=ac.createDynamicsCompressor();k.connect(ac.destination);out=ac.createGain();out.gain.value=1.5;out.connect(k);
+    ac=new C();const k=ac.createDynamicsCompressor();const z=ac.createGain();z.gain.value=.82;k.connect(z).connect(ac.destination);out=ac.createGain();out.gain.value=1.5;out.connect(k);
     mus=ac.createGain();mus.gain.value=.8;mus.connect(out)}
   if(ac.state!=='running'){const a=ac;a.resume().catch(()=>{});setTimeout(()=>{if(a===ac&&a.state!=='running'&&!document.hidden)stuck=true},1200)}
 }
