@@ -55,8 +55,8 @@ def taruh(g, w, h, box, bayang):
     s[..., :3] = (C*aa+s[..., :3]*s[..., 3:]*(1-aa))/np.maximum(al, 1e-3); s[..., 3:] = al
     return o, (px, py, nw, nh, f(z))
 
-def simpan(o, nama):
-    q = o.copy(); q[..., 3] *= 255; Image.fromarray(q.clip(0, 255).astype(np.uint8), 'RGBA').save(f'{out}/{nama}.webp', quality=90, method=6)
+def simpan(o, nama, mutu=90):
+    q = o.copy(); q[..., 3] *= 255; Image.fromarray(q.clip(0, 255).astype(np.uint8), 'RGBA').save(f'{out}/{nama}.webp', quality=mutu, method=6)
 
 for i, nama in [(0, 'kiko-duduk'), (3, 'kiko-tidur')]:
     simpan(taruh(ambil(kotak[i]), 430, 520, (22, 12, 408, 508), True)[0], nama)
@@ -67,9 +67,9 @@ o, (px, py, nw, nh, z) = taruh(ambil(kotak[1]), 364, 440, (14, 14, 350, 428), Tr
 D = np.zeros((440, 364), np.float32); D[py:py+nh, px:px+nw] = z
 D = cv2.GaussianBlur(D, (0, 0), 7); D *= np.clip((415-np.mgrid[:440, :364][0])/150, 0, 1)
 yy, xx = np.mgrid[:440, :364].astype(np.float32); pre = o.copy(); pre[..., :3] *= pre[..., 3:]
-strip = np.zeros((440, 364*9, 4), np.float32)
-for i in range(9):
-    t = (i-4)/4; naik = np.clip((400-yy)/330, 0, 1)
+strip = np.zeros((440, 364*25, 4), np.float32)
+for i in range(25):                                      # melambat halus di kedua ujung
+    t = float(-np.cos(np.pi*i/24)); naik = np.clip((400-yy)/330, 0, 1)
     f = cv2.remap(pre, xx-t*(13*D+5*naik), yy, cv2.INTER_CUBIC).clip(0, 255)
     f[..., 3] = f[..., 3].clip(0, 1); f[..., :3] /= np.maximum(f[..., 3:], 1e-3); strip[:, i*364:(i+1)*364] = f
-simpan(strip, 'kiko-putar')
+simpan(strip, 'kiko-putar', 80)

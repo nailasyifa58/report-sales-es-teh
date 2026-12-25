@@ -25,7 +25,7 @@ h1,h2,h3,p{margin:0}
 .awan{position:absolute;width:clamp(130px,30vmin,300px);aspect-ratio:300/160;animation:hanyut 26s ease-in-out infinite alternate}
 .a1{left:-5%;top:14%}.a2{left:46%;top:25%;scale:.7;animation-duration:34s;animation-direction:alternate-reverse}.a3{left:24%;top:4%;scale:.55;animation-duration:42s}
 .tanah{position:absolute;left:0;right:0;bottom:0;height:max(56%,min(56.25vw,74%));background:center bottom/cover no-repeat}
-.putar{overflow:hidden}.putar image{animation:putar 1.5s steps(9,jump-none) infinite alternate}
+.putar{overflow:hidden}.putar image{animation:putar 2.8s steps(25,jump-none) infinite alternate}
 
 /* tombol besar */
 .big{min-height:72px;padding:8px 32px;border-radius:40px;font-weight:800;font-size:26px;background:linear-gradient(#ff7a6b,#ee4238 45%,#d9322a);color:#fff;text-shadow:0 2px 0 #8f1d1680;box-shadow:inset 0 4px 3px #ffffff80,inset 0 -5px 6px #7a100a40,0 9px 0 #a3231b,0 16px 18px #17324d55}
@@ -163,7 +163,7 @@ h1,h2,h3,p{margin:0}
 @media(min-width:560px){.tiles{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(min-width:760px){.tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(min-width:1000px){.tiles{grid-template-columns:repeat(6,minmax(0,1fr));padding-top:7vh}}
-@keyframes putar{from{transform:translateX(0)}to{transform:translateX(-2912px)}}
+@keyframes putar{from{transform:translateX(0)}to{transform:translateX(-8736px)}}
 @keyframes ayun{50%{transform:rotate(14deg) scale(1.05)}}
 @keyframes hanyut{to{transform:translateX(14vw)}}
 @keyframes apung{50%{transform:translateY(-5px)}}
@@ -186,7 +186,7 @@ h1,h2,h3,p{margin:0}
 <section id="mulai" class="screen">
   <div class="scene"></div>
   <h1>Taman Main Kiko</h1>
-  <div class="kiko dance"></div>
+  <div class="kiko"></div>
   <p>Berapa umur si kecil?</p>
   <div class="age"><button class="big y" data-age="2" id="age2">2–3 tahun</button><button class="big" data-age="4" id="age4">4–5 tahun</button></div>
   <button id="tes"><i></i>Coba suaranya dulu</button>
@@ -366,7 +366,7 @@ const nama=c=>Object.keys(W).find(k=>W[k]===c);
 const ln=(d,c='#2b1a12',w=6)=>`<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
 const P=n=>`<img class="g3" src="gambar/${n}.webp" alt="" draggable="false">`;                      // gambar biasa
 const IM=(n,x=0,y=0,w=200,h=w)=>`<image href="gambar/${n}.webp" x="${x}" y="${y}" width="${w}" height="${h}"/>`; // di dalam SVG
-const kikoFace=m=>P('muka-'+m),kiko=(m='senang',up=false)=>up?'<svg class="putar" viewBox="0 0 364 440" aria-hidden="true"><svg viewBox="0 0 364 440" style="overflow:hidden"><image href="gambar/kiko-putar.webp" width="3276" height="440"/></svg></svg>':P(m==='tidur'?'kiko-tidur':'kiko-duduk');
+const kikoFace=m=>P('muka-'+m),kiko=(m='senang',up=false)=>up?'<svg class="putar" viewBox="0 0 364 440" aria-hidden="true"><svg viewBox="0 0 364 440" style="overflow:hidden"><image href="gambar/kiko-putar.webp" width="9100" height="440"/></svg></svg>':P(m==='tidur'?'kiko-tidur':'kiko-duduk');
 const HEWAN={sapi:'Mooo!',kucing:'Meong!',anjing:'Guk guk!',bebek:'Kwek kwek kwek!',ayam:'Kukuruyuk!',katak:'Kung kong!',kambing:'Mbeeek!'};
 const hw=P,ob=P,balon=c=>P('balon-'+nama(c)),block=(s,c)=>P(`balok-${s}-${nama(c)}`),box=k=>P('kotak-'+k),wagon=c=>P('gerbong-'+nama(c));
 const SH=['lingkaran','persegi','segitiga','bintang'],loko=P('loko'),drum=P('gendang');
