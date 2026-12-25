@@ -314,7 +314,10 @@ function band(){
 setInterval(band,120);
 /* suara pemandu: suara Indonesia milik perangkat, atau rekaman bawaan (suara.mp3, dipotong menurut suara.json) */
 const syn=window.speechSynthesis;let vc=null,macet=false,pak=null;const buf=new Map();
-const pakSiap=Promise.all([fetch('suara.json').then(r=>r.json()),fetch('suara.mp3').then(r=>r.arrayBuffer())]).then(([m,d])=>{pak={m,d}}).catch(()=>{});
+/* suara-asli.* (rekaman orang, boleh tidak ada) selalu didahulukan daripada suara mesin */
+const ambil=n=>Promise.all([fetch(n+'.json').then(r=>r.ok?r.json():{}),fetch(n+'.mp3').then(r=>r.ok?r.arrayBuffer():null)]).then(([m,d])=>d?{m,d}:null).catch(()=>null);
+const pakSiap=Promise.all([ambil('suara'),ambil('suara-asli')]).then(p=>{pak=p});
+const cari=t=>pak&&(pak[1]&&pak[1].m[t]&&[pak[1].d,...pak[1].m[t],1]||pak[0]&&pak[0].m[t]&&[pak[0].d,...pak[0].m[t],0]);
 const pakaiHP=()=>st.voice===1&&syn&&vc&&!macet;
 const voices=()=>{const v=syn?syn.getVoices():[],id=v.filter(x=>/^(id|in)([-_]|$)/i.test(x.lang));
   vc=id.find(x=>/natural|online|google|premium|enhanced/i.test(x.name))||id[0]||null;
@@ -322,8 +325,8 @@ const voices=()=>{const v=syn?syn.getVoices():[],id=v.filter(x=>/^(id|in)([-_]|$
 voices();if(syn)syn.onvoiceschanged=voices;
 let sayId=0,srcV=null;
 function hush(){sayId++;talking=false;try{syn&&syn.cancel()}catch{}if(srcV){try{srcV.stop()}catch{}srcV=null}}
-async function rekaman(text){await pakSiap;const q=pak&&pak.m[text];if(!q){if(pak)console.warn('rekaman belum ada:',text);return null}
-  if(!ac)return null;if(!buf.has(text)){const a=ac;buf.set(text,new Promise((y,n)=>a.decodeAudioData(pak.d.slice(q[0],q[0]+q[1]),y,n)))}
+async function rekaman(text){await pakSiap;const q=cari(text);if(!q){if(pak[0])console.warn('rekaman belum ada:',text);return null}
+  if(!ac)return null;if(!buf.has(text)){const a=ac;buf.set(text,new Promise((y,n)=>a.decodeAudioData(q[0].slice(q[1],q[1]+q[2]),y,n)))}
   return buf.get(text).catch(()=>null)}
 function say(text){
   hush();const my=sayId;
@@ -334,7 +337,7 @@ function say(text){
       srcV=ac.createBufferSource();const g=ac.createGain();g.gain.value=1.1;srcV.buffer=b;srcV.connect(g).connect(out);srcV.onended=fin;talking=true;srcV.start();clearTimeout(tm);tm=setTimeout(fin,b.duration*1000+600)};
     if(!st.voice)return sunyi();
     tm=setTimeout(fin,3000+text.length*110);
-    if(!pakaiHP())return bawaan();
+    const q=cari(text);if(!pakaiHP()||!pak||q&&q[3])return bawaan();
     talking=true;const u=new SpeechSynthesisUtterance(text);u.lang='id-ID';u.voice=vc;u.rate=.88;u.pitch=1.25;
     let mulai=false;const gagal=()=>{if(mulai||ended||my!==sayId)return;macet=true;voices();try{syn.cancel()}catch{}bawaan()};
     u.onstart=()=>mulai=true;u.onend=()=>{if(mulai)fin()};u.onerror=()=>my===sayId?mulai?fin():gagal():fin();
@@ -496,14 +499,14 @@ const G=[
   ask(small?'Pecahkan balonnya!':`Pecahkan balon warna ${target} saja!`);const ok=live();
   const spawn=()=>{const k=target&&(Math.random()<.5||!all.some(b=>b.k===target))?target:pickOne(names),b=el('balon',balon(W[k]),'button'),w=Math.max(84,Math.min(s.clientWidth,s.clientHeight)*(small?.27:.22));
     b.setAttribute('aria-label','Balon '+k);b.style.width=w+'px';b.style.height=w*1.4+'px';
-    const lanes=Math.max(2,Math.floor(s.clientWidth/(w*1.12))),x=(R(lanes)+.5)*s.clientWidth/lanes-w/2;const o={k,b,x,y:s.clientHeight+R(120),v:s.clientHeight/(small?9500:8000),p:R(6)};all.push(o);s.append(b);
-    const hit=()=>{if(o.gone||busy)return;if(target&&k!==target){fx.no();o.y+=30;say(`Itu ${k}. Cari yang ${target}!`);return}
+    const lanes=Math.max(2,Math.floor(s.clientWidth/(w*1.12))),kosong=[...Array(lanes).keys()].filter(i=>!all.some(o=>o.i===i&&o.y+w*1.5>s.clientHeight));if(!kosong.length)return;const i=pickOne(kosong),x=(i+.5)*s.clientWidth/lanes-w/2;const o={k,b,i,x,y:s.clientHeight,v:s.clientHeight/(small?9500:8000),p:R(6)};all.push(o);s.append(b);
+    const hit=()=>{if(o.gone||busy)return;if(target&&k!==target){fx.no();say(`Itu ${k}. Cari yang ${target}!`);return}
       o.gone=true;fx.pop();b.style.animation='pop .22s forwards';setTimeout(()=>b.remove(),220);all=all.filter(z=>z!==o);
       if(++got>=need){busy=true;later(()=>done(),350)}else say(small?cap1(k)+'!':ANG[got])};
     b.onpointerdown=hit;b.onclick=e=>{if(!e.detail)hit()}};
   let last=performance.now(),nx=0;
   const step=t=>{if(!ok())return;const d=Math.min(50,t-last);last=t;if(t>nx&&all.length<(small?5:7)&&!busy){spawn();nx=t+750}
-    all=all.filter(o=>{o.y-=o.v*d;o.b.style.transform='';o.b.style.left=o.x+Math.sin(t/900+o.p)*10+'px';o.b.style.top=o.y+'px';if(o.y<-o.b.offsetHeight){o.b.remove();return false}return true});requestAnimationFrame(step)};requestAnimationFrame(step)}},
+    all=all.filter(o=>{o.y-=o.v*d;o.b.style.transform='';o.b.style.left=o.x+Math.sin(t/900+o.p)*5+'px';o.b.style.top=o.y+'px';if(o.y<-o.b.offsetHeight){o.b.remove();return false}return true});requestAnimationFrame(step)};requestAnimationFrame(step)}},
 
 {id:'hewan',name:'Suara Hewan',c:'#b6e36a',n:4,quiet:1,bg:['#8fdcf5','#cdea7a','#7cc646'],art:hw('sapi'),
  l:'Menyimak dan mengenal hewan',r:'Tirukan suara hewan bergantian, lalu saling tebak.',
